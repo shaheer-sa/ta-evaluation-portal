@@ -28,7 +28,7 @@ export default async function AnalyticsPage(props: {
   // the active term with its sections and classes, in one request
   const { data: activeTerm } = await supabase
     .from("terms")
-    .select("id, name, sections ( id, name, section_courses ( id, best_of_quizzes, best_of_assignments, courses ( code, name ) ) )")
+    .select("id, name, sections ( id, name, section_courses ( id, best_of_quizzes, best_of_assignments, quiz_total_weight, assignment_total_weight, courses ( code, name ) ) )")
     .eq("is_active", true)
     .single();
 
@@ -170,6 +170,10 @@ export default async function AnalyticsPage(props: {
         assessments={sortedAssessments}
         marks={marks || []}
         bestOf={{ quiz: selectedSc?.best_of_quizzes ?? null, assignment: selectedSc?.best_of_assignments ?? null }}
+        categoryTotals={{
+          quiz: selectedSc?.quiz_total_weight != null ? Number(selectedSc.quiz_total_weight) : null,
+          assignment: selectedSc?.assignment_total_weight != null ? Number(selectedSc.assignment_total_weight) : null,
+        }}
       />
 
       <AssessmentStats
