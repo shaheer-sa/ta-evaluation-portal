@@ -1,7 +1,7 @@
-// Curve planner maths: works out extra marks so a class reaches a target
-// average. Two ways:
-//   raise  — add marks on existing assessments (buildPlan)
-//   bonus  — add one new assessment and fill in its marks (buildBonusPlan)
+// Curve planner maths: works out extra marks so a class reaches a target average.
+// Extra marks go on the assessments the TA ticks, and optionally on one new
+// "planning" assessment that's added for the plan. Best-of is worked out live
+// (adding marks or a new assessment can change which ones count).
 // Pure functions, no database: the Analytics page plans, nothing is saved here.
 
 export type CurveMethod = "fair" | "flat" | "scale";
@@ -14,28 +14,37 @@ export type CurveAssessment = {
   weight: number; // absolutes it's worth
 };
 
-// roll -> assessment id -> mark
-export type CurveMarks = Map<string, Map<string, { score: number | null; counted: boolean }>>;
+// roll -> assessment id -> mark (null = no mark / absent)
+export type CurveScores = Map<string, Map<string, number | null>>;
 
 export type CurveOptions = {
   method: CurveMethod;
   targetPct: number; // wanted class average, % of what the category is worth
   includeAbove: boolean; // also give something to students already at/above the target
-  applyBestOf: boolean;
   step: number; // round new marks to this (0.5, 1, 0.01)
-  // only these assessments get extra marks (null = all of them)
-  allowed?: Set<string> | null;
-  // "same bonus": give exactly this many absolutes to everyone instead of aiming for a target
-  fixedBonus?: number | null;
-  // below-average students stay at least this many marks under an assessment's top score
-  buffer?: number;
+  fixedBonus?: number | null; // "same bonus": exactly this many absolutes, no target
+  buffer?: number; // below-average students stay this many marks under the top score
 };
+
+export type CurveSetup = {
+  existing: CurveAssessment[]; // oldest first, weights as they are now
+  bestOf: Record<string, number | null>; // per type, for planning (null = all count)
+  allowed: Set<string>; // ticked: these can get extra marks
+  // a new assessment added for the plan (null = none)
+  extra?: { id: string; title: string; type: string; total: number; weight: number } | null;
+  // weights of the existing ones once `extra` is added (classes that share a total re-split it)
+  weightAfter?: (a: CurveAssessment) => number;
+};
+
+export type SkipReason = "absent";
 
 export type PlanItem = {
   id: string;
-  original: number;
+  isNew: boolean; // the planning assessment
+  original: number | null; // null for the new one
+  base: number; // where extra marks start from (the new one: enough that the total doesn't drop)
   suggested: number;
-  cap: number; // highest mark the rules allow for this student here
+  cap: number; // highest mark the rules allow
   capReason: "max" | "top" | "below";
 };
 
@@ -45,303 +54,365 @@ export type StudentPlan = {
   current: number; // absolutes now
   planned: number; // absolutes the plan aims for
   below: boolean; // below the class average now
-  items: PlanItem[];
+  extraBase: number | null; // the new assessment's starting mark (enough that the total doesn't drop)
+  items: PlanItem[]; // can get extra marks
+  skipped: { id: string; reason: SkipReason }[]; // ticked but can't (shown greyed)
 };
 
 export type CurvePlan = {
-  possible: number;
+  possible: number; // what the category is worth (after adding the new one, if any)
   currentAvg: number;
   targetAvg: number;
-  reachable: boolean; // false: the rules / full marks stop the class reaching the target
+  reachable: boolean;
   strength: number; // the method's amount, e.g. the same-bonus in absolutes
   students: StudentPlan[];
+  // re-plan one student around marks the TA typed in, keeping their planned total
+  refit: (roll: string, locked: Map<string, number>) => Map<string, number>;
+  // a student's total for a set of marks (new marks override the originals)
+  totalOf: (roll: string, values: Map<string, number>) => number;
 };
 
 const round = (v: number, step: number) => Math.round(v / step) * step;
 const clean = (v: number) => Math.round(v * 10000) / 10000;
 
-/** absolutes a student has in these assessments (best-of from the saved "counted" flags) */
-export function totalFor(
-  roll: string,
-  assessments: CurveAssessment[],
-  marks: CurveMarks,
-  applyBestOf: boolean,
-  override?: Map<string, number>
+/** total for a list of (assessment, score), best-of worked out per type (database order) */
+function dynamicTotal(
+  entries: { a: CurveAssessment; weight: number; score: number | null; order: number }[],
+  bestOf: Record<string, number | null>
 ) {
+  const byType = new Map<string, { pct: number; w: number; order: number }[]>();
+  for (const e of entries) {
+    if (e.score === null || !e.a.total) continue;
+    const list = byType.get(e.a.type) || [];
+    list.push({ pct: e.score / e.a.total, w: e.weight, order: e.order });
+    byType.set(e.a.type, list);
+  }
   let sum = 0;
-  const mine = marks.get(roll);
-  for (const a of assessments) {
-    const m = mine?.get(a.id);
-    if (!m || m.score === null || !a.total) continue;
-    if (applyBestOf && !m.counted) continue;
-    const score = override?.get(a.id) ?? m.score;
-    sum += (score / a.total) * a.weight;
+  for (const [type, list] of byType) {
+    list.sort((x, y) => y.pct - x.pct || x.order - y.order);
+    const k = bestOf[type];
+    const counted = k && k < list.length ? list.slice(0, k) : list;
+    for (const e of counted) sum += e.pct * e.w;
   }
   return sum;
 }
 
 /**
- * Split `bonus` absolutes over the student's assessments: each gets a share of
- * its room up to its cap (more goes where more was lost). Only the marks being
- * added are rounded. `locked` = marks the TA typed in; the rest re-balance.
+ * Split `bonus` absolutes over items: each gets a share of its room up to its cap
+ * (more goes where more was lost). Only the marks being added are rounded.
+ * `locked` = marks the TA typed in; they're kept as they are.
  */
 export function splitBonus(
-  items: CurveAssessment[],
-  originals: Map<string, number>,
+  items: { id: string; total: number; weight: number }[],
+  base: Map<string, number>,
   bonus: number,
   step: number,
   locked: Map<string, number> = new Map(),
   caps?: Map<string, number>
 ): Map<string, number> {
   const out = new Map<string, number>();
-  const capOf = (a: CurveAssessment) =>
-    Math.max(originals.get(a.id) ?? 0, Math.min(a.total, caps?.get(a.id) ?? a.total));
+  const capOf = (a: { id: string; total: number }) => Math.max(base.get(a.id) ?? 0, Math.min(a.total, caps?.get(a.id) ?? a.total));
   let left = bonus;
   for (const a of items) {
-    const orig = originals.get(a.id) ?? 0;
-    if (locked.has(a.id)) {
-      const v = locked.get(a.id) as number;
-      out.set(a.id, v);
-      left -= ((v - orig) / a.total) * a.weight;
-    }
+    if (!locked.has(a.id)) continue;
+    const v = locked.get(a.id) as number;
+    out.set(a.id, v);
+    left -= ((v - (base.get(a.id) ?? 0)) / a.total) * a.weight;
   }
   const free = items.filter((a) => !locked.has(a.id));
-  const roomOf = (a: CurveAssessment) => ((capOf(a) - (originals.get(a.id) ?? 0)) / a.total) * a.weight;
+  const roomOf = (a: { id: string; total: number; weight: number }) => ((capOf(a) - (base.get(a.id) ?? 0)) / a.total) * a.weight;
   const room = free.reduce((s, a) => s + roomOf(a), 0);
   const share = room > 0 ? Math.max(0, Math.min(1, left / room)) : 0;
   for (const a of free) {
-    const orig = originals.get(a.id) ?? 0;
+    const b = base.get(a.id) ?? 0;
     const cap = capOf(a);
-    // never below the original; rounding up can't pass the cap (round down instead)
-    let added = Math.max(0, round(share * (cap - orig), step));
-    if (orig + added > cap + 1e-9) added = Math.max(0, Math.floor((cap - orig) / step + 1e-9) * step);
-    out.set(a.id, clean(orig + added));
+    let added = Math.max(0, round(share * (cap - b), step));
+    if (b + added > cap + 1e-9) added = Math.max(0, Math.floor((cap - b) / step + 1e-9) * step);
+    out.set(a.id, clean(b + added));
   }
   return out;
 }
 
-/** how much a student's total moves for the method at strength p */
 function methodTotal(current: number, p: number, possible: number, method: CurveMethod) {
   if (method === "fair") return current + p * (possible - current); // same share of what they're missing
   if (method === "flat") return current + p; // same absolutes for everyone
   return current * (1 + p); // same factor
 }
 
-/** shared: find the method strength that reaches the target (or use the set bonus) */
-function solveAndBuild<R, B extends { avg: number; ok: boolean }>(
-  rows: R[],
-  targetAvg: number,
-  currentAvg: number,
-  possible: number,
-  opts: CurveOptions,
-  newTotal: (r: R, p: number) => number,
-  build: (p: number, ok: boolean) => B
-): { best: B; p: number } {
-  const n = rows.length;
-  const avgAt = (p: number) => (n ? rows.reduce((s, r) => s + newTotal(r, p), 0) / n : 0);
-  const hi = opts.method === "fair" ? 1 : opts.method === "flat" ? possible : 50;
-
-  if (opts.fixedBonus !== null && opts.fixedBonus !== undefined) {
-    const p = Math.max(0, Math.min(possible, opts.fixedBonus));
-    return { best: build(p, true), p };
+/** how much a type is worth: the best-of heaviest weights of the ones that exist */
+export function worth(list: { type: string; weight: number }[], bestOf: Record<string, number | null>) {
+  let total = 0;
+  for (const type of new Set(list.map((x) => x.type))) {
+    const ws = list.filter((x) => x.type === type).map((x) => x.weight).sort((a, b) => b - a);
+    const k = bestOf[type];
+    total += (k && k < ws.length ? ws.slice(0, k) : ws).reduce((s, w) => s + w, 0);
   }
-
-  const solve = (aim: number) => {
-    if (aim <= currentAvg + 1e-9) return { p: 0, ok: true };
-    if (avgAt(hi) < aim - 1e-6) return { p: hi, ok: false };
-    let lo = 0;
-    let top = hi;
-    for (let i = 0; i < 60; i++) {
-      const mid = (lo + top) / 2;
-      if (avgAt(mid) < aim) lo = mid;
-      else top = mid;
-    }
-    return { p: top, ok: true };
-  };
-
-  // rounding, the limits and "nobody passes someone ahead" can land a bit short
-  // of the target, so aim a little higher and try again (a few times at most)
-  let aim = targetAvg;
-  let s = solve(aim);
-  let best = build(s.p, s.ok);
-  let bestP = s.p;
-  for (let i = 0; i < 6 && targetAvg > currentAvg && best.avg < targetAvg - 1e-6 && best.ok; i++) {
-    aim += targetAvg - best.avg;
-    s = solve(aim);
-    const next = build(s.p, s.ok);
-    if (next.avg > best.avg + 1e-9) {
-      best = next;
-      bestP = s.p;
-    }
-    if (!next.ok) break;
-  }
-  return { best, p: bestP };
+  return total;
 }
 
-type OrderRow = {
-  r: { roll: string; current: number; items: CurveAssessment[]; originals: Map<string, number>; caps: Map<string, number> };
-  planned: number;
-  split: Map<string, number>;
-};
-
-/**
- * Rounding can nudge a student a little past someone who was ahead of them.
- * Going from the top, nobody may end above anyone who started above them.
- */
-function keepOrder(results: OrderRow[], totalOf: (roll: string, split: Map<string, number>) => number, step: number) {
-  const order = [...results].sort((x, y) => y.r.current - x.r.current);
-  let ceiling = Infinity;
-  for (let i = 0; i < order.length; ) {
-    let j = i;
-    while (j < order.length && Math.abs(order[j].r.current - order[i].r.current) < 1e-9) j++;
-    const group = order.slice(i, j);
-    for (const g of group) {
-      if (totalOf(g.r.roll, g.split) <= ceiling + 1e-9) continue;
-      let lo = 0;
-      let top = g.planned - g.r.current;
-      let best = splitBonus(g.r.items, g.r.originals, 0, step, new Map(), g.r.caps);
-      for (let k = 0; k < 40; k++) {
-        const mid = (lo + top) / 2;
-        const trial = splitBonus(g.r.items, g.r.originals, mid, step, new Map(), g.r.caps);
-        if (totalOf(g.r.roll, trial) <= ceiling + 1e-9) {
-          lo = mid;
-          best = trial;
-        } else top = mid;
-      }
-      g.split = best;
-      g.planned = totalOf(g.r.roll, best);
-    }
-    for (const g of group) ceiling = Math.min(ceiling, totalOf(g.r.roll, g.split));
-    i = j;
-  }
+/** each student's total now (before any extra marks), best-of worked out live */
+export function totalsNow(
+  students: { roll: string }[],
+  scores: CurveScores,
+  existing: CurveAssessment[],
+  bestOf: Record<string, number | null>
+) {
+  return new Map(
+    students.map((s) => [
+      s.roll,
+      dynamicTotal(
+        existing.map((a, i) => ({ a, weight: a.weight, score: scores.get(s.roll)?.get(a.id) ?? null, order: i })),
+        bestOf
+      ),
+    ])
+  );
 }
-
-// ─────────────────────────────── raise existing marks
 
 export function buildPlan(
   students: { roll: string; name: string }[],
-  assessments: CurveAssessment[],
-  marks: CurveMarks,
-  possible: number,
+  scores: CurveScores,
+  setup: CurveSetup,
   opts: CurveOptions
 ): CurvePlan {
+  const step = opts.step;
   const buffer = Math.max(0, opts.buffer ?? 0);
+  const fixed = opts.fixedBonus !== null && opts.fixedBonus !== undefined;
+  const extra = setup.extra ?? null;
+  const extraA: CurveAssessment | null = extra
+    ? { id: extra.id, title: extra.title, type: extra.type, total: extra.total, weight: extra.weight }
+    : null;
+  const after = [...setup.existing, ...(extraA ? [extraA] : [])];
+  const wAfter = (a: CurveAssessment) => (a.id === extraA?.id ? extraA.weight : setup.weightAfter ? setup.weightAfter(a) : a.weight);
+  const itemOf = new Map(after.map((a) => [a.id, { id: a.id, total: a.total, weight: wAfter(a) }]));
   const n = students.length;
-  const current = new Map(students.map((s) => [s.roll, totalFor(s.roll, assessments, marks, opts.applyBestOf)]));
+
+  const orig = (roll: string, id: string) => scores.get(roll)?.get(id) ?? null;
+  const totalNow = (roll: string) =>
+    dynamicTotal(
+      setup.existing.map((a, i) => ({ a, weight: a.weight, score: orig(roll, a.id), order: i })),
+      setup.bestOf
+    );
+  const totalAfter = (roll: string, values: Map<string, number>) =>
+    dynamicTotal(
+      after.map((a, i) => ({
+        a,
+        weight: wAfter(a),
+        score: values.has(a.id) ? (values.get(a.id) as number) : a.id === extraA?.id ? null : orig(roll, a.id),
+        order: i,
+      })),
+      setup.bestOf
+    );
+
+  const possible = worth(after.map((a) => ({ type: a.type, weight: wAfter(a) })), setup.bestOf);
+  const current = new Map(students.map((s) => [s.roll, totalNow(s.roll)]));
   const currentAvg = n ? [...current.values()].reduce((s, v) => s + v, 0) / n : 0;
   const targetAvg = (Math.max(0, Math.min(100, opts.targetPct)) / 100) * possible;
-  const fixed = opts.fixedBonus !== null && opts.fixedBonus !== undefined;
 
-  // the class's top score on each assessment
+  // class top score on each existing assessment
   const top = new Map<string, number>();
-  for (const a of assessments) {
+  for (const a of setup.existing) {
     let t = 0;
     for (const s of students) {
-      const v = marks.get(s.roll)?.get(a.id)?.score;
-      if (v !== null && v !== undefined && v > t) t = v;
+      const v = orig(s.roll, a.id);
+      if (v !== null && v > t) t = v;
     }
     top.set(a.id, t);
   }
-
-  // assessments a student can get extra marks on: has a mark, it counts, the TA ticked it
-  const eligible = (roll: string) => {
-    const mine = marks.get(roll);
-    return assessments.filter((a) => {
-      if (opts.allowed && !opts.allowed.has(a.id)) return false;
-      const m = mine?.get(a.id);
-      return !!m && m.score !== null && a.total > 0 && a.weight > 0 && (!opts.applyBestOf || m.counted);
-    });
-  };
-
-  // the limits for one student on one assessment. `topNow` = the top score after
-  // the plan (a top scorer who gets more lets others go up to that, not past it)
-  const capFor = (roll: string, a: CurveAssessment, below: boolean, topNow: Map<string, number>) => {
-    const orig = marks.get(roll)?.get(a.id)?.score ?? 0;
-    const t = top.get(a.id) ?? 0;
-    let cap: number;
-    let reason: PlanItem["capReason"];
-    if (below) {
-      // below average: never full marks, and stay `buffer` under the top score
-      cap = Math.min(t - buffer, a.total - opts.step);
-      reason = "below";
-    } else if (orig >= t - 1e-9) {
-      cap = a.total; // they have the top score: only the max limits them
-      reason = "max";
-    } else {
-      cap = topNow.get(a.id) ?? t; // can reach the top score, not pass it
-      reason = "top";
-    }
-    return { cap: clean(Math.max(orig, Math.min(a.total, cap))), reason };
-  };
 
   const run = (topNow: Map<string, number>) => {
     const rows = students.map((s) => {
       const cur = current.get(s.roll) ?? 0;
       const below = cur < currentAvg - 1e-9;
-      const items = eligible(s.roll);
+      const base = new Map<string, number>();
+      for (const a of setup.existing) {
+        const v = orig(s.roll, a.id);
+        if (v !== null) base.set(a.id, v);
+      }
+      // the new assessment: at least enough that adding it never lowers the total
+      let keep = 0;
+      if (extraA) {
+        const T = extraA.total;
+        const at = (v: number) => totalAfter(s.roll, new Map([[extraA.id, v]]));
+        if (at(0) < cur - 1e-9) {
+          let lo = 0;
+          let hi = T;
+          for (let i = 0; i < 40; i++) {
+            const mid = (lo + hi) / 2;
+            if (at(mid) < cur - 1e-9) lo = mid;
+            else hi = mid;
+          }
+          keep = Math.min(T, Math.ceil(hi / step - 1e-9) * step);
+        }
+        base.set(extraA.id, clean(keep));
+      }
+
+      // which ticked assessments can get extra marks (absent / no mark can't)
+      const items: CurveAssessment[] = [];
+      const skipped: { id: string; reason: SkipReason }[] = [];
+      for (const a of after) {
+        if (!setup.allowed.has(a.id)) continue;
+        if (a.id === extraA?.id) {
+          items.push(a); // the new one can always get marks (it may start to count)
+          continue;
+        }
+        // a quiz dropped by best-of can still get marks: raised enough, it starts to count
+        if (!base.has(a.id)) skipped.push({ id: a.id, reason: "absent" });
+        else if (a.total > 0 && wAfter(a) > 0) items.push(a);
+      }
+
+      // limits per item
       const caps = new Map<string, number>();
       const reasons = new Map<string, PlanItem["capReason"]>();
       for (const a of items) {
-        const c = capFor(s.roll, a, below, topNow);
-        caps.set(a.id, c.cap);
-        reasons.set(a.id, c.reason);
+        const b = base.get(a.id) ?? 0;
+        let cap: number;
+        let reason: PlanItem["capReason"];
+        if (a.id === extraA?.id) {
+          cap = below ? Math.min(a.total - buffer, a.total - step) : a.total;
+          reason = below ? "below" : "max";
+        } else {
+          const t = top.get(a.id) ?? 0;
+          if (below) {
+            cap = Math.min(t - buffer, a.total - step); // never full marks, `buffer` under the top
+            reason = "below";
+          } else if (b >= t - 1e-9) {
+            cap = a.total; // has the top score
+            reason = "max";
+          } else {
+            cap = topNow.get(a.id) ?? t; // up to the top score, not past it
+            reason = "top";
+          }
+        }
+        caps.set(a.id, clean(Math.max(b, Math.min(a.total, cap))));
+        reasons.set(a.id, reason);
       }
-      const originals = new Map(items.map((a) => [a.id, marks.get(s.roll)?.get(a.id)?.score ?? 0]));
-      const room = items.reduce(
-        (sum, a) => sum + (((caps.get(a.id) ?? 0) - (originals.get(a.id) ?? 0)) / a.total) * a.weight,
-        0
-      );
-      return { ...s, current: cur, below, items, caps, reasons, originals, room };
+      const itemList = items.map((a) => itemOf.get(a.id)!);
+      const baseTotal = totalAfter(s.roll, base);
+      const fullTotal = totalAfter(s.roll, new Map([...base, ...caps]));
+      return { ...s, current: cur, below, base, items, itemList, skipped, caps, reasons, baseTotal, fullTotal };
     });
+    type Row = (typeof rows)[number];
 
-    const newTotal = (r: (typeof rows)[number], p: number) => {
-      if (!fixed && !opts.includeAbove && r.current >= targetAvg) return r.current;
-      return Math.min(r.current + r.room, Math.max(r.current, methodTotal(r.current, p, possible, opts.method)));
+    // marks for a student that reach `want` (as close as the limits allow)
+    const alloc = (r: Row, b: number, locked: Map<string, number> = new Map()) =>
+      new Map([...r.base, ...splitBonus(r.itemList, r.base, b, step, locked, r.caps)]);
+    const fit = (r: Row, want: number, locked: Map<string, number> = new Map()) => {
+      let best = alloc(r, 0, locked);
+      if (totalAfter(r.roll, best) >= want - 1e-9) return best;
+      const maxB = r.itemList.reduce((s, a) => s + (((r.caps.get(a.id) ?? 0) - (r.base.get(a.id) ?? 0)) / a.total) * a.weight, 0);
+      let lo = 0;
+      let hi = maxB;
+      best = alloc(r, hi, locked);
+      for (let i = 0; i < 40; i++) {
+        const mid = (lo + hi) / 2;
+        const trial = alloc(r, mid, locked);
+        if (totalAfter(r.roll, trial) >= want - 1e-9) {
+          hi = mid;
+          best = trial;
+        } else lo = mid;
+      }
+      return best;
     };
-    const totalOf = (roll: string, split: Map<string, number>) =>
-      totalFor(roll, assessments, marks, opts.applyBestOf, split);
+    // the most a student can have without passing `ceiling`
+    const fitUnder = (r: Row, ceiling: number) => {
+      let best = alloc(r, 0);
+      const maxB = r.itemList.reduce((s, a) => s + (((r.caps.get(a.id) ?? 0) - (r.base.get(a.id) ?? 0)) / a.total) * a.weight, 0);
+      let lo = 0;
+      let hi = maxB;
+      for (let i = 0; i < 40; i++) {
+        const mid = (lo + hi) / 2;
+        const trial = alloc(r, mid);
+        if (totalAfter(r.roll, trial) <= ceiling + 1e-9) {
+          lo = mid;
+          best = trial;
+        } else hi = mid;
+      }
+      return best;
+    };
+
+    const newTotal = (r: Row, p: number) => {
+      if (!fixed && !opts.includeAbove && r.current >= targetAvg) return r.baseTotal;
+      return Math.min(r.fullTotal, Math.max(r.baseTotal, methodTotal(r.current, p, possible, opts.method)));
+    };
 
     const build = (p: number, ok: boolean) => {
       const results = rows.map((r) => {
         const planned = newTotal(r, p);
-        const split = splitBonus(r.items, r.originals, planned - r.current, opts.step, new Map(), r.caps);
-        return { r, planned, split };
+        return { r, planned, values: fit(r, planned) };
       });
-      // final checks, repeated until nothing moves (each step only lowers marks):
-      // nobody passes the top scorer's mark on an assessment, and (fair) the order holds
+      // final checks, repeated until nothing moves (each only lowers marks):
+      // nobody passes the top scorer's mark, and (fair) nobody passes someone who was ahead
       for (let pass = 0; pass < 6; pass++) {
         let changed = false;
         const topNew = new Map<string, number>();
-        for (const g of results) {
+        for (const g of results)
+          for (const a of g.r.items)
+            if (g.r.reasons.get(a.id) === "max" && a.id !== extraA?.id)
+              topNew.set(a.id, Math.max(topNew.get(a.id) ?? top.get(a.id) ?? 0, g.values.get(a.id) ?? 0));
+        for (const g of results)
           for (const a of g.r.items) {
-            if (g.r.reasons.get(a.id) !== "max") continue;
-            const v = g.split.get(a.id) ?? 0;
-            topNew.set(a.id, Math.max(topNew.get(a.id) ?? top.get(a.id) ?? 0, v));
-          }
-        }
-        for (const g of results) {
-          for (const a of g.r.items) {
-            if (g.r.reasons.get(a.id) === "max") continue;
-            const limit = Math.max(g.r.originals.get(a.id) ?? 0, topNew.get(a.id) ?? top.get(a.id) ?? 0);
-            const v = g.split.get(a.id) ?? 0;
-            if (v > limit + 1e-9) {
-              g.split.set(a.id, clean(limit));
-              g.planned = totalOf(g.r.roll, g.split);
+            if (g.r.reasons.get(a.id) !== "top") continue;
+            const limit = Math.max(g.r.base.get(a.id) ?? 0, topNew.get(a.id) ?? top.get(a.id) ?? 0);
+            if ((g.values.get(a.id) ?? 0) > limit + 1e-9) {
+              g.values.set(a.id, clean(limit));
               changed = true;
             }
           }
-        }
         if (opts.method === "fair") {
-          const before = results.map((g) => totalOf(g.r.roll, g.split));
-          keepOrder(results, totalOf, opts.step);
-          if (results.some((g, i) => Math.abs(totalOf(g.r.roll, g.split) - before[i]) > 1e-9)) changed = true;
+          const order = [...results].sort((x, y) => y.r.current - x.r.current);
+          let ceiling = Infinity;
+          for (let i = 0; i < order.length; ) {
+            let j = i;
+            while (j < order.length && Math.abs(order[j].r.current - order[i].r.current) < 1e-9) j++;
+            const group = order.slice(i, j);
+            for (const g of group) {
+              if (totalAfter(g.r.roll, g.values) > ceiling + 1e-9) {
+                g.values = fitUnder(g.r, ceiling);
+                changed = true;
+              }
+            }
+            for (const g of group) ceiling = Math.min(ceiling, totalAfter(g.r.roll, g.values));
+            i = j;
+          }
         }
         if (!changed) break;
       }
-      const avg = n ? results.reduce((s, g) => s + totalOf(g.r.roll, g.split), 0) / n : 0;
+      for (const g of results) g.planned = Math.min(g.planned, Math.max(totalAfter(g.r.roll, g.values), g.r.baseTotal));
+      const avg = n ? results.reduce((s, g) => s + totalAfter(g.r.roll, g.values), 0) / n : 0;
       return { results, avg, ok };
     };
-    return solveAndBuild(rows, targetAvg, currentAvg, possible, opts, newTotal, build);
+
+    // find the method strength that reaches the target (or use the set bonus)
+    const avgAt = (p: number) => (n ? rows.reduce((s, r) => s + newTotal(r, p), 0) / n : 0);
+    const hi = opts.method === "fair" ? 1 : opts.method === "flat" ? possible : 50;
+    if (fixed) {
+      const p = Math.max(0, Math.min(possible, opts.fixedBonus as number));
+      return { rows, fit, ...build(p, true), p };
+    }
+    const solve = (aim: number) => {
+      if (aim <= currentAvg + 1e-9) return { p: 0, ok: true };
+      if (avgAt(hi) < aim - 1e-6) return { p: hi, ok: false };
+      let lo = 0;
+      let top2 = hi;
+      for (let i = 0; i < 60; i++) {
+        const mid = (lo + top2) / 2;
+        if (avgAt(mid) < aim) lo = mid;
+        else top2 = mid;
+      }
+      return { p: top2, ok: true };
+    };
+    // rounding and the limits can land a bit short, so aim a little higher (a few times)
+    let aim = targetAvg;
+    let sv = solve(aim);
+    let best = { ...build(sv.p, sv.ok), p: sv.p };
+    for (let i = 0; i < 6 && targetAvg > currentAvg && best.avg < targetAvg - 1e-6 && best.ok; i++) {
+      aim += targetAvg - best.avg;
+      sv = solve(aim);
+      const next = { ...build(sv.p, sv.ok), p: sv.p };
+      if (next.avg > best.avg + 1e-9) best = next;
+      if (!next.ok) break;
+    }
+    return { rows, fit, ...best };
   };
 
   // a top scorer who gets more lets the others reach that new top: re-plan a few times
@@ -349,13 +420,12 @@ export function buildPlan(
   let out = run(topNow);
   for (let i = 0; i < 3; i++) {
     const next = new Map(top);
-    for (const g of out.best.results) {
-      for (const a of g.r.items) {
-        if (g.r.reasons.get(a.id) !== "max") continue;
-        const v = g.split.get(a.id) ?? 0;
-        if (v > (next.get(a.id) ?? 0) + 1e-9) next.set(a.id, v);
-      }
-    }
+    for (const g of out.results)
+      for (const a of g.r.items)
+        if (g.r.reasons.get(a.id) === "max" && a.id !== extraA?.id) {
+          const v = g.values.get(a.id) ?? 0;
+          if (v > (next.get(a.id) ?? 0) + 1e-9) next.set(a.id, v);
+        }
     let moved = false;
     for (const [id, v] of next) if (Math.abs(v - (topNow.get(id) ?? 0)) > 1e-9) moved = true;
     if (!moved) break;
@@ -363,175 +433,40 @@ export function buildPlan(
     out = run(topNow);
   }
 
-  const { best, p } = out;
-  const reachable = fixed || targetAvg <= currentAvg + 1e-9 || best.avg >= targetAvg - 0.005 * possible;
+  const rowByRoll = new Map(out.rows.map((r) => [r.roll, r]));
+  const plannedByRoll = new Map(out.results.map((g) => [g.r.roll, g.planned]));
+  const reachable = fixed || targetAvg <= currentAvg + 1e-9 || out.avg >= targetAvg - 0.005 * possible;
+
   return {
     possible,
     currentAvg,
     targetAvg,
     reachable,
-    strength: p,
-    students: best.results.map(({ r, planned, split }) => ({
+    strength: out.p,
+    students: out.results.map(({ r, planned, values }) => ({
       roll: r.roll,
       name: r.name,
       current: r.current,
       planned,
       below: r.below,
+      extraBase: extraA ? (r.base.get(extraA.id) ?? 0) : null,
+      skipped: r.skipped,
       items: r.items.map((a) => ({
         id: a.id,
-        original: r.originals.get(a.id) ?? 0,
-        suggested: split.get(a.id) ?? r.originals.get(a.id) ?? 0,
+        isNew: a.id === extraA?.id,
+        original: a.id === extraA?.id ? null : (r.base.get(a.id) ?? null),
+        base: r.base.get(a.id) ?? 0,
+        suggested: values.get(a.id) ?? r.base.get(a.id) ?? 0,
         cap: r.caps.get(a.id) ?? a.total,
         capReason: r.reasons.get(a.id) ?? "max",
       })),
     })),
-  };
-}
-
-// ─────────────────────────────── add a new (bonus) assessment
-
-export type BonusSetup = {
-  total: number; // out of
-  // weight of each existing assessment of this type once the new one is added
-  // (classes with a total weight for the type share it again, e.g. 15 / 7 each)
-  weightOf: (id: string) => number;
-  extraWeight: number;
-  bestOf: number | null; // best-of for this type, if applied
-};
-
-export type BonusStudent = {
-  roll: string;
-  name: string;
-  current: number; // absolutes now (before the new assessment)
-  planned: number;
-  below: boolean;
-  keep: number; // smallest new mark that keeps their total from dropping
-  cap: number; // highest new mark the rules allow
-  score: number; // suggested new mark
-};
-
-export type BonusPlan = {
-  possible: number; // what the type is worth once the new assessment is added
-  currentAvg: number;
-  targetAvg: number;
-  reachable: boolean;
-  strength: number;
-  students: BonusStudent[];
-};
-
-/** total for one student once the new assessment (score `s`) is added, best-of worked out again */
-export function bonusTotal(
-  roll: string,
-  existing: CurveAssessment[],
-  marks: CurveMarks,
-  setup: BonusSetup,
-  s: number | null
-) {
-  const entries: { pct: number; w: number; order: number }[] = [];
-  existing.forEach((a, i) => {
-    const v = marks.get(roll)?.get(a.id)?.score;
-    if (v === null || v === undefined || !a.total) return;
-    entries.push({ pct: v / a.total, w: setup.weightOf(a.id), order: i });
-  });
-  if (s !== null) entries.push({ pct: s / setup.total, w: setup.extraWeight, order: existing.length });
-  // same order as the database: best percentage first, older first on ties
-  entries.sort((x, y) => y.pct - x.pct || x.order - y.order);
-  const counted = setup.bestOf && setup.bestOf < entries.length ? entries.slice(0, setup.bestOf) : entries;
-  return counted.reduce((sum, e) => sum + e.pct * e.w, 0);
-}
-
-export function buildBonusPlan(
-  students: { roll: string; name: string }[],
-  existing: CurveAssessment[],
-  marks: CurveMarks,
-  setup: BonusSetup,
-  currentOf: Map<string, number>,
-  possible: number,
-  opts: CurveOptions
-): BonusPlan {
-  const buffer = Math.max(0, opts.buffer ?? 0);
-  const n = students.length;
-  const currentAvg = n ? students.reduce((s, st) => s + (currentOf.get(st.roll) ?? 0), 0) / n : 0;
-  const targetAvg = (Math.max(0, Math.min(100, opts.targetPct)) / 100) * possible;
-  const fixed = opts.fixedBonus !== null && opts.fixedBonus !== undefined;
-  const T = setup.total;
-  const step = opts.step;
-  const totalAt = (roll: string, s: number) => bonusTotal(roll, existing, marks, setup, s);
-
-  // smallest mark (on the step grid) that gets the student to at least `want`
-  const scoreFor = (roll: string, want: number, lo: number, hi: number) => {
-    if (totalAt(roll, hi) < want - 1e-9) return hi;
-    let a = lo;
-    let b = hi;
-    for (let i = 0; i < 40; i++) {
-      const mid = (a + b) / 2;
-      if (totalAt(roll, mid) < want - 1e-9) a = mid;
-      else b = mid;
-    }
-    return Math.min(hi, Math.max(lo, Math.ceil(b / step - 1e-9) * step));
-  };
-
-  const rows = students.map((st) => {
-    const cur = currentOf.get(st.roll) ?? 0;
-    const below = cur < currentAvg - 1e-9;
-    // adding an assessment must never lower anyone's total
-    const keep = clean(scoreFor(st.roll, cur, 0, T));
-    // below average: never full marks, and `buffer` under the top
-    const rawCap = below ? Math.min(T - buffer, T - step) : T;
-    const cap = clean(Math.max(keep, Math.max(0, rawCap)));
-    return { ...st, current: cur, below, keep, cap, room: totalAt(st.roll, cap) - cur };
-  });
-
-  const newTotal = (r: (typeof rows)[number], p: number) => {
-    if (!fixed && !opts.includeAbove && r.current >= targetAvg) return r.current;
-    return Math.min(r.current + r.room, Math.max(r.current, methodTotal(r.current, p, possible, opts.method)));
-  };
-
-  const build = (p: number, ok: boolean) => {
-    const results = rows.map((r) => {
-      const planned = newTotal(r, p);
-      const score = clean(scoreFor(r.roll, planned, r.keep, r.cap));
-      return { r, planned, score };
-    });
-    if (opts.method === "fair") {
-      // nobody ends above someone who started above them
-      const order = [...results].sort((x, y) => y.r.current - x.r.current);
-      let ceiling = Infinity;
-      for (let i = 0; i < order.length; ) {
-        let j = i;
-        while (j < order.length && Math.abs(order[j].r.current - order[i].r.current) < 1e-9) j++;
-        const group = order.slice(i, j);
-        for (const g of group) {
-          while (g.score - step >= g.r.keep - 1e-9 && totalAt(g.r.roll, g.score) > ceiling + 1e-9) {
-            g.score = clean(g.score - step);
-          }
-          g.planned = totalAt(g.r.roll, g.score);
-        }
-        for (const g of group) ceiling = Math.min(ceiling, totalAt(g.r.roll, g.score));
-        i = j;
-      }
-    }
-    const avg = n ? results.reduce((s, g) => s + totalAt(g.r.roll, g.score), 0) / n : 0;
-    return { results, avg, ok };
-  };
-
-  const { best, p } = solveAndBuild(rows, targetAvg, currentAvg, possible, opts, newTotal, build);
-  const reachable = fixed || targetAvg <= currentAvg + 1e-9 || best.avg >= targetAvg - 0.005 * possible;
-  return {
-    possible,
-    currentAvg,
-    targetAvg,
-    reachable,
-    strength: p,
-    students: best.results.map(({ r, planned, score }) => ({
-      roll: r.roll,
-      name: r.name,
-      current: r.current,
-      planned,
-      below: r.below,
-      keep: r.keep,
-      cap: r.cap,
-      score,
-    })),
+    refit: (roll, locked) => {
+      const r = rowByRoll.get(roll);
+      if (!r) return new Map();
+      return out.fit(r, plannedByRoll.get(roll) ?? r.baseTotal, locked);
+    },
+    // marks not given keep their starting value (the new assessment: its starting mark)
+    totalOf: (roll, values) => totalAfter(roll, new Map([...(rowByRoll.get(roll)?.base ?? new Map<string, number>()), ...values])),
   };
 }
