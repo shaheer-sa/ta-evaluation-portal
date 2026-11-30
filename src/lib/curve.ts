@@ -23,6 +23,8 @@ export type CurveOptions = {
   targetPct: number; // wanted class average, % of what the category is worth
   includeAbove: boolean; // also give something to students already at/above the target
   applyBestOf: boolean;
+  // only these assessments get extra marks (null = all of them)
+  allowed?: Set<string> | null;
   step: number; // round new marks to this (0.5, 1, 0.01)
 };
 
@@ -72,9 +74,11 @@ function eligible(
   assessments: CurveAssessment[],
   marks: CurveMarks,
   applyBestOf: boolean,
+  allowed?: Set<string> | null,
 ) {
   const mine = marks.get(roll);
   return assessments.filter((a) => {
+    if (allowed && !allowed.has(a.id)) return false; // the TA left this one out
     const m = mine?.get(a.id);
     // no mark (absent / not entered) gets nothing; with best-of only counted ones
     return (
@@ -143,7 +147,7 @@ export function buildPlan(
   opts: CurveOptions,
 ): CurvePlan {
   const rows = students.map((s) => {
-    const items = eligible(s.roll, assessments, marks, opts.applyBestOf);
+    const items = eligible(s.roll, assessments, marks, opts.applyBestOf, opts.allowed);
     return {
       ...s,
       items,

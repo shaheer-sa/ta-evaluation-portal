@@ -125,33 +125,52 @@ export function CurvePlanner({
           ? `The class is already at ${formatWeight(currentPct)}%. Pick a higher target.`
           : null;
 
+  // ── which assessments get extra marks. `chosen` is what the plan uses; `picked` is
+  // the TA's ticks, used once they press "Apply to all students". Reset per category.
+  const allIds = useMemo(() => curveAssessments.map((a) => a.id), [curveAssessments]);
+  const [chosen, setChosen] = useState<Set<string> | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    setChosen(null);
+    setPicked(new Set(allIds));
+  }, [cat, allIds]);
+  const chosenSet = useMemo(() => chosen ?? new Set(allIds), [chosen, allIds]);
+  const pickedChanged = picked.size !== chosenSet.size || [...picked].some((id) => !chosenSet.has(id));
+
   const plan = useMemo(() => {
     if (targetNum === null || targetError || possible <= 0 || people.length === 0) return null;
-    return buildPlan(people, curveAssessments, curveMarks, possible, { method, targetPct: targetNum, includeAbove, applyBestOf, step });
-  }, [targetNum, targetError, possible, people, curveAssessments, curveMarks, method, includeAbove, applyBestOf, step]);
+    return buildPlan(people, curveAssessments, curveMarks, possible, {
+      method,
+      targetPct: targetNum,
+      includeAbove,
+      applyBestOf,
+      step,
+      allowed: chosenSet,
+    });
+  }, [targetNum, targetError, possible, people, curveAssessments, curveMarks, method, includeAbove, applyBestOf, step, chosenSet]);
 
-  // ── marks typed in by hand: roll -> assessment -> value. Cleared when the settings change.
-  const settingsKey = `${cat}|${applyBestOf}|${target}|${method}|${includeAbove}|${step}`;
-  const [edits, setEdits] = useState<{ key: string; byRoll: Map<string, Map<string, number>> }>({ key: settingsKey, byRoll: new Map() });
-  const handEdits = useMemo(
-    () => (edits.key === settingsKey ? edits.byRoll : new Map<string, Map<string, number>>()),
-    [edits, settingsKey]
-  );
-  const editCount = [...handEdits.values()].reduce((s, m) => s + m.size, 0);
+  // ── marks typed in by hand: roll -> assessment -> value. They're kept when the
+  // settings change (the rest re-balances around them) until the TA resets them.
+  const [handEdits, setHandEdits] = useState<Map<string, Map<string, number>>>(new Map());
+  const byId = useMemo(() => new Map(curveAssessments.map((a) => [a.id, a])), [curveAssessments]);
+  // hand edits that still apply (this category, an assessment that still gets extra marks)
+  const activeEdits = useMemo(() => {
+    const out = new Map<string, Map<string, number>>();
+    for (const [roll, m] of handEdits) {
+      const kept = new Map([...m].filter(([id]) => byId.has(id) && chosenSet.has(id)));
+      if (kept.size > 0) out.set(roll, kept);
+    }
+    return out;
+  }, [handEdits, byId, chosenSet]);
+  const editCount = [...activeEdits.values()].reduce((s, m) => s + m.size, 0);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  useEffect(() => {
-    setDrafts({});
-    setFieldErrors({});
-  }, [settingsKey]);
-
-  const byId = useMemo(() => new Map(curveAssessments.map((a) => [a.id, a])), [curveAssessments]);
 
   // final marks per student (the plan, re-balanced around any hand edits)
   const finalRows = useMemo(() => {
     if (!plan) return [];
     return plan.students.map((s) => {
-      const locked = handEdits.get(s.roll);
+      const locked = activeEdits.get(s.roll);
       const items = s.items.map((i) => byId.get(i.id)!).filter(Boolean);
       const originals = new Map(s.items.map((i) => [i.id, i.original]));
       const values =
@@ -161,7 +180,7 @@ export function CurvePlanner({
       const after = totalFor(s.roll, curveAssessments, curveMarks, applyBestOf, values);
       return { ...s, values, after, edited: !!locked && locked.size > 0 };
     });
-  }, [plan, handEdits, byId, step, curveAssessments, curveMarks, applyBestOf]);
+  }, [plan, activeEdits, byId, step, curveAssessments, curveMarks, applyBestOf]);
 
   const changes: Change[] = useMemo(
     () =>
@@ -202,20 +221,56 @@ export function CurvePlanner({
       return next;
     });
     if (error) return;
-    setEdits(() => {
-      const byRoll = new Map(handEdits);
+    setHandEdits((prev) => {
+      const byRoll = new Map(prev);
       const mine = new Map(byRoll.get(roll) || []);
       mine.set(id, Math.round(v * 10000) / 10000);
       byRoll.set(roll, mine);
-      return { key: settingsKey, byRoll };
+      return byRoll;
     });
   }
 
   function resetStudent(roll: string) {
-    const byRoll = new Map(handEdits);
-    byRoll.delete(roll);
-    setEdits({ key: settingsKey, byRoll });
+    setHandEdits((prev) => {
+      const byRoll = new Map(prev);
+      byRoll.delete(roll);
+      return byRoll;
+    });
     setFieldErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !k.startsWith(`${roll}:`))));
+  }
+
+  // ── "Apply to all students": use the ticked assessments for everyone
+  const [applyAskOpen, setApplyAskOpen] = useState(false);
+  const editedStudents = useMemo(
+    () =>
+      [...activeEdits].map(([roll, m]) => ({
+        roll,
+        name: people.find((p) => p.roll === roll)?.name || roll,
+        items: [...m.keys()].map((id) => ({ id, title: byId.get(id)?.title || "", dropped: !picked.has(id) })),
+      })),
+    [activeEdits, people, byId, picked]
+  );
+
+  function applyPicked(keepEdits: boolean) {
+    if (picked.size === 0) return;
+    if (keepEdits) {
+      // keep hand edits, except on assessments that no longer get extra marks
+      setHandEdits((prev) => {
+        const next = new Map<string, Map<string, number>>();
+        for (const [roll, m] of prev) {
+          const kept = new Map([...m].filter(([id]) => !byId.has(id) || picked.has(id)));
+          if (kept.size > 0) next.set(roll, kept);
+        }
+        return next;
+      });
+    } else {
+      setHandEdits(new Map());
+      setFieldErrors({});
+    }
+    setDrafts({});
+    setChosen(new Set(picked));
+    setApplyAskOpen(false);
+    toast.success(`Plan updated for all students using ${picked.size} assessment${picked.size === 1 ? "" : "s"}.`, { id: "curve-apply" });
   }
 
   // ── saving: confirm, then password
@@ -258,7 +313,8 @@ export function CurvePlanner({
         setPassword("");
         setWrong(0);
         setTarget("");
-        setEdits({ key: "", byRoll: new Map() });
+        setHandEdits(new Map());
+        setChosen(null);
         router.refresh();
         return;
       }
@@ -393,6 +449,79 @@ export function CurvePlanner({
               </div>
             </div>
 
+            {/* which assessments the extra marks go on */}
+            <div className="space-y-2 rounded-lg border p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-medium">Give extra marks on</span>
+                <div className="flex gap-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setPicked(new Set(allIds))}
+                    className="rounded px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    Select all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPicked(new Set())}
+                    className="rounded px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {curveAssessments.map((a) => {
+                  const on = picked.has(a.id);
+                  return (
+                    <label
+                      key={a.id}
+                      className={cn(
+                        "flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors",
+                        on ? "border-primary bg-primary/10" : "text-muted-foreground hover:bg-muted/50"
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={(e) =>
+                          setPicked((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(a.id);
+                            else next.delete(a.id);
+                            return next;
+                          })
+                        }
+                        className="h-3.5 w-3.5"
+                      />
+                      {a.title}
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {picked.size === 0 ? (
+                  <span className="text-destructive">Pick at least one assessment.</span>
+                ) : pickedChanged ? (
+                  <span className="text-amber-700 dark:text-amber-400">
+                    Your choice isn&apos;t in the plan yet. Press Apply to all students to use it.
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">
+                    The plan uses {chosenSet.size} of {allIds.length}. Unticked ones keep their marks but still count in the totals.
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  className="ml-auto"
+                  disabled={!pickedChanged || picked.size === 0}
+                  onClick={() => (editedStudents.length > 0 ? setApplyAskOpen(true) : applyPicked(false))}
+                >
+                  Apply to all students
+                </Button>
+              </div>
+            </div>
+
             <p className="text-xs text-muted-foreground">{METHODS[method].help}</p>
             {!applyBestOf && (bestOf.quiz || bestOf.assignment) && (
               <p className="text-xs text-amber-700 dark:text-amber-400">
@@ -493,13 +622,19 @@ export function CurvePlanner({
                                       {r.items.length === 0 ? (
                                         <p className="text-xs text-muted-foreground">No marks that can get extra marks.</p>
                                       ) : (
-                                        <table className="w-full text-sm">
+                                        <table className="tams-table">
+                                          <colgroup>
+                                            <col />
+                                            <col style={{ width: "18%" }} />
+                                            <col style={{ width: "22%" }} />
+                                            <col style={{ width: "14%" }} />
+                                          </colgroup>
                                           <thead>
-                                            <tr className="text-xs text-muted-foreground">
-                                              <th className="py-1 text-left font-normal">Assessment</th>
-                                              <th className="py-1 text-right font-normal">Original</th>
-                                              <th className="py-1 text-right font-normal">New</th>
-                                              <th className="py-1 text-right font-normal">Max</th>
+                                            <tr>
+                                              <th>Assessment</th>
+                                              <th className="tams-numeral">Original</th>
+                                              <th className="tams-numeral">New</th>
+                                              <th className="tams-numeral">Max</th>
                                             </tr>
                                           </thead>
                                           <tbody>
@@ -507,12 +642,12 @@ export function CurvePlanner({
                                               const a = byId.get(i.id);
                                               const key = `${r.roll}:${i.id}`;
                                               const value = r.values.get(i.id) ?? i.original;
-                                              const isHand = handEdits.get(r.roll)?.has(i.id);
+                                              const isHand = activeEdits.get(r.roll)?.has(i.id);
                                               return (
-                                                <tr key={i.id} className="border-t border-border/50">
-                                                  <td className="py-1">{a?.title}</td>
-                                                  <td className="py-1 text-right font-mono">{formatWeight(i.original)}</td>
-                                                  <td className="py-1 text-right">
+                                                <tr key={i.id}>
+                                                  <td>{a?.title}</td>
+                                                  <td className="tams-numeral">{formatWeight(i.original)}</td>
+                                                  <td className="tams-numeral">
                                                     <Input
                                                       type="number"
                                                       inputMode="decimal"
@@ -540,7 +675,7 @@ export function CurvePlanner({
                                                     />
                                                     {fieldErrors[key] && <span className="mt-0.5 block text-xs text-destructive">{fieldErrors[key]}</span>}
                                                   </td>
-                                                  <td className="py-1 text-right font-mono text-muted-foreground">{a?.total}</td>
+                                                  <td className="tams-numeral text-muted-foreground">{a?.total}</td>
                                                 </tr>
                                               );
                                             })}
@@ -560,18 +695,22 @@ export function CurvePlanner({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2">
-                  <p className="mr-auto text-xs text-muted-foreground">This is only a plan. The real marks don&apos;t change until you update them.</p>
+                  <p className="mr-auto text-xs text-muted-foreground">
+                    {pickedChanged
+                      ? "Apply your choice of assessments first."
+                      : "This is only a plan. The real marks don't change until you update them."}
+                  </p>
                   <Button
                     variant="outline"
                     onClick={() => {
-                      setEdits({ key: settingsKey, byRoll: new Map() });
+                      setHandEdits(new Map());
                       setFieldErrors({});
                     }}
                     disabled={editCount === 0}
                   >
                     Reset edits
                   </Button>
-                  <Button onClick={() => setConfirmOpen(true)} disabled={changes.length === 0 || saving}>
+                  <Button onClick={() => setConfirmOpen(true)} disabled={changes.length === 0 || saving || pickedChanged}>
                     Update marks…
                   </Button>
                 </div>
@@ -579,6 +718,44 @@ export function CurvePlanner({
             )}
           </>
         )}
+
+        {/* "Apply to all students" when some students were edited by hand */}
+        <AlertDialog open={applyAskOpen} onOpenChange={setApplyAskOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Keep the marks you changed by hand?</AlertDialogTitle>
+              <AlertDialogDescription>
+                You typed in new marks yourself for {editedStudents.length} student{editedStudents.length === 1 ? "" : "s"}.
+                Keep them and re-plan everyone else, or replace them with the new plan too?
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <ul className="max-h-60 space-y-1 overflow-y-auto rounded-md border p-2 text-sm">
+              {editedStudents.map((st) => (
+                <li key={st.roll}>
+                  <span className="font-medium">{st.name}</span> <span className="text-muted-foreground">({st.roll})</span>:{" "}
+                  {st.items.map((it, n) => (
+                    <span key={it.id} className={it.dropped ? "text-muted-foreground line-through" : undefined}>
+                      {n > 0 && ", "}
+                      {it.title}
+                    </span>
+                  ))}
+                </li>
+              ))}
+            </ul>
+            {editedStudents.some((st) => st.items.some((it) => it.dropped)) && (
+              <p className="text-xs text-muted-foreground">
+                Crossed out: assessments you unticked. Those edits are removed either way.
+              </p>
+            )}
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <Button variant="outline" onClick={() => applyPicked(false)}>
+                Replace with new plan
+              </Button>
+              <Button onClick={() => applyPicked(true)}>Keep my edits</Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         {/* step 1: confirm what will change */}
         <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
