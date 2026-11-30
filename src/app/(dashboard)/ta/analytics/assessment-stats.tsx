@@ -1,11 +1,13 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import type { AssessmentPerformance, MarkEntry } from "./performance-table";
 import { focusStudent } from "./focus-student";
 
-type Pick = { id: string; kind: "max" | "min" } | null;
+type Kind = "max" | "min" | "avg";
+type Pick = { id: string; kind: Kind } | null;
+const KIND_LABEL: Record<Kind, string> = { max: "Max", min: "Min", avg: "Avg" };
 
 export function AssessmentStats({
   assessments,
@@ -18,8 +20,12 @@ export function AssessmentStats({
   names: Record<string, string>;
 }) {
   const [open, setOpen] = useState<Pick>(null);
+  // picks which of the equally-average students is shown; random per visit
+  // (set after the page loads so the server and browser render the same first)
+  const [seed, setSeed] = useState(0);
+  useEffect(() => setSeed(Math.random()), []);
 
-  const toggle = (id: string, kind: "max" | "min") =>
+  const toggle = (id: string, kind: Kind) =>
     setOpen((prev) => (prev && prev.id === id && prev.kind === kind ? null : { id, kind }));
 
   // everyone who got exactly this score on this assessment (ties included)
@@ -35,20 +41,42 @@ export function AssessmentStats({
       .map((m) => ({ roll: m.roll_number, name: names[m.roll_number] }))
       .sort((x, y) => x.roll.localeCompare(y.roll, undefined, { numeric: true }));
 
-  const ScoreButton = ({ a, kind }: { a: AssessmentPerformance; kind: "max" | "min" }) => {
-    const value = kind === "max" ? a.high : a.low;
+  // the student whose score is closest to the average (one of them, at random, if several are equally close)
+  const averageStudent = (a: AssessmentPerformance) => {
+    if (a.avg === null) return null;
+    const avg = Number(a.avg);
+    const scored = marks.filter(
+      (m) => m.assessment_id === a.id && m.score !== null && names[m.roll_number] !== undefined
+    );
+    if (scored.length === 0) return null;
+    const best = Math.min(...scored.map((m) => Math.abs(Number(m.score) - avg)));
+    const closest = scored
+      .filter((m) => Math.abs(Math.abs(Number(m.score) - avg) - best) < 1e-9)
+      .sort((x, y) => x.roll_number.localeCompare(y.roll_number, undefined, { numeric: true }));
+    const pick = closest[Math.min(closest.length - 1, Math.floor(seed * closest.length))];
+    return { roll: pick.roll_number, name: names[pick.roll_number], score: Number(pick.score), ties: closest.length };
+  };
+
+  const ScoreButton = ({ a, kind }: { a: AssessmentPerformance; kind: Kind }) => {
+    const value = kind === "max" ? a.high : kind === "min" ? a.low : a.avg;
     if (value === null) return <>—</>;
     const isOpen = open?.id === a.id && open.kind === kind;
     // hover shows who scored it (first 3, then "+N more")
-    const who = scoredBy(a.id, value);
-    const shown = who.slice(0, 3).map((w) => `${w.name} (${w.roll})`).join(", ");
-    const tip = who.length === 0 ? "No active student" : who.length > 3 ? `${shown} +${who.length - 3} more` : shown;
+    let tip: string;
+    if (kind === "avg") {
+      const s = averageStudent(a);
+      tip = s ? `Closest to average: ${s.name} (${s.roll}) scored ${s.score}` : "No active student";
+    } else {
+      const who = scoredBy(a.id, value);
+      const shown = who.slice(0, 3).map((w) => `${w.name} (${w.roll})`).join(", ");
+      tip = who.length === 0 ? "No active student" : who.length > 3 ? `${shown} +${who.length - 3} more` : shown;
+    }
     return (
       <button
         type="button"
         onClick={() => toggle(a.id, kind)}
         aria-expanded={isOpen}
-        aria-label={`${kind === "max" ? "Max" : "Min"} ${value}: ${tip}`}
+        aria-label={`${KIND_LABEL[kind]} ${value}: ${tip}`}
         data-tip={tip}
         data-tip-pos="left"
         data-tip-fast=""
@@ -86,15 +114,25 @@ export function AssessmentStats({
               ) : (
                 assessments.map((a) => {
                   const isOpen = open?.id === a.id;
-                  const value = isOpen ? (open.kind === "max" ? a.high : a.low) : null;
-                  const who = isOpen && value !== null ? scoredBy(a.id, value) : [];
+                  const value = isOpen ? (open.kind === "max" ? a.high : open.kind === "min" ? a.low : a.avg) : null;
+                  const avgPick = isOpen && open.kind === "avg" ? averageStudent(a) : null;
+                  const who =
+                    isOpen && value !== null
+                      ? open.kind === "avg"
+                        ? avgPick
+                          ? [{ roll: avgPick.roll, name: avgPick.name }]
+                          : []
+                        : scoredBy(a.id, value)
+                      : [];
                   return (
                     <Fragment key={a.id}>
                       <tr className="transition-colors">
                         <td>{a.title}</td>
                         <td className="tams-numeral">{a.total_marks}</td>
                         <td className="tams-numeral">{a.graded}</td>
-                        <td className="tams-numeral">{a.avg !== null ? a.avg : "—"}</td>
+                        <td className="tams-numeral">
+                          <ScoreButton a={a} kind="avg" />
+                        </td>
                         <td className="tams-numeral">
                           <ScoreButton a={a} kind="max" />
                         </td>
@@ -106,10 +144,14 @@ export function AssessmentStats({
                         <tr className="bg-muted/30">
                           <td colSpan={6} className="text-sm">
                             <span className="font-medium">
-                              {open.kind === "max" ? "Max" : "Min"} {value} / {a.total_marks}
+                              {KIND_LABEL[open.kind]} {value} / {a.total_marks}
                             </span>
                             <span className="text-muted-foreground">
-                              {" "}· scored by {who.length === 0 ? "no active student" : who.length === 1 ? "" : `${who.length} students: `}
+                              {open.kind === "avg"
+                                ? avgPick
+                                  ? ` · closest to the average: scored ${avgPick.score}${avgPick.ties > 1 ? ` (one of ${avgPick.ties} equally close)` : ""} · `
+                                  : " · no active student"
+                                : ` · scored by ${who.length === 0 ? "no active student" : who.length === 1 ? "" : `${who.length} students: `}`}
                             </span>
                             {who.map((w, i) => (
                               <span key={w.roll}>

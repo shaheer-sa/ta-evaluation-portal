@@ -3,7 +3,8 @@
 import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { toast } from "sonner";
-import { Loader2, MessageSquare } from "lucide-react";
+import { Loader2, MessageSquare, PencilLine } from "lucide-react";
+import Link from "next/link";
 import { fetchJson } from "@/lib/fetch-json";
 import { QueryThread } from "@/components/query-thread";
 import { Button } from "@/components/ui/button";
@@ -49,9 +50,9 @@ const PRIORITY_COLORS: Record<string, string> = {
 
 import type { Database } from "@/types/database";
 
-type QueryItem = Pick<Database["public"]["Tables"]["queries"]["Row"], "id" | "title" | "description" | "priority" | "status" | "created_at"> & {
+type QueryItem = Pick<Database["public"]["Tables"]["queries"]["Row"], "id" | "title" | "description" | "priority" | "status" | "created_at" | "assessment_id"> & {
   profiles: Pick<Database["public"]["Tables"]["profiles"]["Row"], "full_name" | "roll_number"> | null;
-  assessments: Pick<Database["public"]["Tables"]["assessments"]["Row"], "title"> | null;
+  assessments: Pick<Database["public"]["Tables"]["assessments"]["Row"], "title" | "section_course_id"> | null;
   enrollments?: { sections: { name: string } | null } | null;
 };
 
@@ -225,11 +226,11 @@ function TAQueriesContent() {
                 <p className="text-sm text-muted-foreground whitespace-pre-wrap mb-4">
                   {q.description}
                 </p>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="whitespace-nowrap text-xs text-muted-foreground">
                     {formatDate(q.created_at)}
                   </span>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap justify-end gap-2">
                     <Button
                       size="sm"
                       variant="ghost"
@@ -238,6 +239,20 @@ function TAQueriesContent() {
                       <MessageSquare className="mr-1 h-3.5 w-3.5" />
                       Thread
                     </Button>
+                    {(q.status === "in_review" || q.status === "resolved") &&
+                      q.assessment_id &&
+                      q.assessments?.section_course_id &&
+                      q.profiles?.roll_number && (
+                        <Button size="sm" variant="outline" asChild>
+                          <Link
+                            href={`/ta/grading?sc=${encodeURIComponent(q.assessments.section_course_id)}&assessment=${encodeURIComponent(q.assessment_id)}&student=${encodeURIComponent(q.profiles.roll_number)}`}
+                            data-tip={`Open ${q.assessments.title} marks for ${q.profiles.roll_number}`}
+                          >
+                            <PencilLine className="mr-1 h-3.5 w-3.5" />
+                            Change marks
+                          </Link>
+                        </Button>
+                      )}
                     {q.status === "pending" && (
                       <>
                         <Button

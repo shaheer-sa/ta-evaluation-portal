@@ -5,6 +5,8 @@ import { rankStudents, possibleByType } from "@/lib/analytics-rank";
 import { AssessmentStats } from "./assessment-stats";
 import { FeatureNote } from "@/components/updates/feature-note";
 import { TopStudents } from "./top-students";
+import { ClassAverages } from "./class-averages";
+import { CurvePlanner } from "./curve-planner";
 import { sortAssessments } from "@/lib/assessment-order";
 import { PerformanceTable, type StudentPerformance, type AssessmentPerformance, type MarkEntry } from "./performance-table";
 
@@ -150,6 +152,25 @@ export default async function AnalyticsPage(props: {
       <SectionPicker options={options} />
 
       <TopStudents students={top3} />
+
+      <ClassAverages
+        students={performance}
+        assessments={sortedAssessments}
+        marks={marks || []}
+        bestOf={{ quiz: selectedSc?.best_of_quizzes ?? null, assignment: selectedSc?.best_of_assignments ?? null }}
+      />
+
+      <CurvePlanner
+        scId={scId}
+        classLabel={(() => {
+          const o = options.find((x) => x.id === scId);
+          return o ? `${o.section} ${o.code}` : "this class";
+        })()}
+        students={performance}
+        assessments={sortedAssessments}
+        marks={marks || []}
+        bestOf={{ quiz: selectedSc?.best_of_quizzes ?? null, assignment: selectedSc?.best_of_assignments ?? null }}
+      />
 
       <AssessmentStats
         assessments={sortedAssessments}

@@ -10,7 +10,7 @@ type EnrollmentRow = Pick<Database["public"]["Tables"]["enrollments"]["Row"], "i
 };
 
 interface PageProps {
-  searchParams: Promise<{ sc?: string; assessment?: string }>;
+  searchParams: Promise<{ sc?: string; assessment?: string; student?: string }>;
 }
 
 export default async function GradingPage({ searchParams }: PageProps) {
@@ -18,6 +18,8 @@ export default async function GradingPage({ searchParams }: PageProps) {
   const params = await searchParams;
   const selectedSC = params.sc || "";
   const selectedAssessment = params.assessment || "";
+  // opened from a query: go straight to this student
+  const focusRoll = (params.student || "").trim().slice(0, 40);
 
   // 1. Fetch sectionCourses, and the selected class's assessments at the same time
   const [{ data: rawSections }, assessResult] = await Promise.all([
@@ -90,6 +92,7 @@ export default async function GradingPage({ searchParams }: PageProps) {
       selectedSC={selectedSC}
       selectedAssessment={selectedAssessment}
       maxMarks={maxMarks}
+      focusRoll={focusRoll}
     />
   );
 }

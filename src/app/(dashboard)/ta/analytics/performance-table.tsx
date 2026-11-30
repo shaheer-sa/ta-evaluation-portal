@@ -171,6 +171,13 @@ export function PerformanceTable({
     );
   });
 
+  // average of whatever the filter is on, for just the students it shows
+  const filteredWithMarks = filteredStudents.filter((s) => s.graded > 0);
+  const filteredAvg =
+    filterActive && filteredWithMarks.length > 0
+      ? filteredWithMarks.reduce((sum, s) => sum + valueFor(s), 0) / filteredWithMarks.length
+      : null;
+
   return (
     <Card data-edge ref={cardRef} className="scroll-mt-20">
       <CardContent>
@@ -231,6 +238,14 @@ export function PerformanceTable({
                   {filteredStudents.length} of {students.length} students · {filterLabel} {FILTER_OPS[filterOp].symbol}{" "}
                   {formatWeight(threshold)} / {formatWeight(filterOutOf)}
                 </span>
+                {filteredAvg !== null && (
+                  <span
+                    className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium"
+                    data-tip={`Average ${filterLabel} absolutes of the students shown, best-of applied`}
+                  >
+                    Their average: {formatWeight(filteredAvg)} / {formatWeight(filterOutOf)}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => setFilterBelow("")}

@@ -63,7 +63,7 @@ export async function GET(request: Request) {
         created_at,
         updated_at,
         profiles:student_id ( full_name, roll_number ),
-        assessments:assessment_id ( title ),
+        assessments:assessment_id ( title, section_course_id ),
         enrollments ( sections ( name ) )
     `;
 

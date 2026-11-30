@@ -4,7 +4,8 @@ import { useState, useEffect, useMemo, useTransition, memo, useRef, useCallback 
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { fetchJson } from "@/lib/fetch-json";
-import { Loader2, Save, Search, AlertCircle, Eraser } from "lucide-react";
+import { Loader2, Save, Search, AlertCircle, Eraser, ArrowRight, CheckCircle2 } from "lucide-react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -44,6 +45,8 @@ interface Props {
   selectedSC: string;
   selectedAssessment: string;
   maxMarks: number;
+  // roll number from the link (e.g. "Change marks" on a query)
+  focusRoll?: string;
 }
 
 const MarkRow = memo(function MarkRow({
@@ -136,6 +139,7 @@ export default function GradingClient({
   selectedSC,
   selectedAssessment,
   maxMarks,
+  focusRoll,
 }: Props) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -144,6 +148,10 @@ export default function GradingClient({
   const [pendingClears, setPendingClears] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  // a fast double click can't start a second save
+  const savingRef = useRef(false);
+  // which assessment was just saved: shows the "Go to Students" shortcut
+  const [savedFor, setSavedFor] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -152,6 +160,23 @@ export default function GradingClient({
     setPendingClears(new Set());
     setIsDirty(false);
   }, [initialStudentMarks]);
+
+  // opened for one student: show only them and put the cursor in their score
+  const focusedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusRoll || focusedRef.current === `${selectedAssessment}:${focusRoll}`) return;
+    const match = initialStudentMarks.find((m) => m.rollNumber.toLowerCase() === focusRoll.toLowerCase());
+    if (!match) return;
+    focusedRef.current = `${selectedAssessment}:${focusRoll}`;
+    setSearchQuery(match.rollNumber);
+    const t = setTimeout(() => {
+      const input = document.querySelector<HTMLInputElement>("[data-score-input]");
+      input?.scrollIntoView({ behavior: "smooth", block: "center" });
+      input?.focus();
+      input?.select();
+    }, 150);
+    return () => clearTimeout(t);
+  }, [focusRoll, selectedAssessment, initialStudentMarks]);
 
   const initialByEnrollment = useMemo(
     () => new Map(initialStudentMarks.map((m) => [m.enrollmentId, m])),
@@ -239,6 +264,7 @@ export default function GradingClient({
   const gradedCount = studentMarks.filter((s) => s.score !== "").length;
 
   async function handleSave() {
+    if (savingRef.current) return;
     if (invalidRows.length > 0) {
       toast.error(
         `${invalidRows.length} score${invalidRows.length === 1 ? " is" : "s are"} outside 0–${maxMarks}. Fix ${invalidRows.length === 1 ? "it" : "them"} before saving.`
@@ -261,6 +287,7 @@ export default function GradingClient({
       }
     }
 
+    savingRef.current = true;
     setIsSaving(true);
     try {
       const json = await fetchJson("/api/grading", {
@@ -283,10 +310,12 @@ export default function GradingClient({
       
       setPendingClears(new Set());
       setIsDirty(false);
+      setSavedFor(selectedAssessment);
       router.refresh();
     } catch (err: unknown) {
       if (err instanceof Error) toast.error(err.message);
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
     }
   }
@@ -438,6 +467,19 @@ export default function GradingClient({
           </CardHeader>
 
           <CardContent className="space-y-4">
+            {savedFor === selectedAssessment && !isDirty && selectedSC && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-green-600/30 bg-green-600/5 px-3 py-2 text-sm">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-green-600" aria-hidden="true" />
+                  Marks saved. Sync them to the Google Sheet from the Students page.
+                </span>
+                <Button size="sm" asChild>
+                  <Link href={`/ta/roster?sc=${encodeURIComponent(selectedSC)}`}>
+                    Go to Students <ArrowRight className="ml-1 h-3.5 w-3.5" />
+                  </Link>
+                </Button>
+              </div>
+            )}
             <div className="relative max-w-sm">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
