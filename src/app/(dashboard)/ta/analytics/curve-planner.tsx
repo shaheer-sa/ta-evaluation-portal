@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ChevronDown, ChevronRight, Loader2, Plus, RotateCcw, Sparkles, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Loader2, Plus, RotateCcw, Sparkles, Upload, X } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -57,6 +57,18 @@ const METHODS: Record<CurveMethod, { label: string; help: string }> = {
   },
 };
 
+const PLAN_KIND = "tams-curve-plan";
+const PLAN_VERSION = 1;
+const MAX_PLAN_FILE = 512 * 1024;
+
+// a short fingerprint of marks, to tell if they changed since a plan was saved
+function fingerprint(lines: string[]) {
+  let h = 5381;
+  for (const ch of lines.sort().join("\n")) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
+  return h.toString(36);
+}
+
+const RAISE_KEY = "tams:curve-raise-limit";
 const MAX_WRONG = 5;
 const LOCK_SECONDS = 60;
 
@@ -103,6 +115,29 @@ export function CurvePlanner({
   const [includeAbove, setIncludeAbove] = useState(false);
   const [step, setStep] = useState(0.5);
   const [bufferText, setBufferText] = useState("5");
+  // the most one existing assessment can gain, % of its total (empty = no limit)
+  const [raiseText, setRaiseText] = useState("25");
+  // the limit is one setting for every class: remember it on this device
+  const raiseLoaded = useRef(false);
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(RAISE_KEY);
+      if (saved !== null && saved.length <= 10) setRaiseText(saved);
+    } catch {
+      // storage blocked: keep the default
+    }
+    raiseLoaded.current = true;
+  }, []);
+  useEffect(() => {
+    if (!raiseLoaded.current) return;
+    const v = num(raiseText.replace(/%\s*$/, ""));
+    if (v !== null && !(Number.isFinite(v) && v > 0 && v <= 100)) return; // don't remember a typo
+    try {
+      localStorage.setItem(RAISE_KEY, raiseText.trim());
+    } catch {
+      // ignore
+    }
+  }, [raiseText]);
   const [showAll, setShowAll] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const fixedMode = method === "flat" && goal === "fixed";
@@ -255,39 +290,34 @@ export function CurvePlanner({
         : null;
   const bufferNum = num(bufferText) ?? 0;
   const bufferError = !Number.isFinite(bufferNum) || bufferNum < 0 || bufferNum > 1000 ? "Enter 0 or more." : null;
+  const raiseNum = num(raiseText.replace(/%\s*$/, ""));
+  const raiseError = raiseNum !== null && (!Number.isFinite(raiseNum) || raiseNum <= 0 || raiseNum > 100) ? "Enter a % from 1 to 100, or leave it empty for no limit." : null;
 
   // ── which assessments get extra marks. `chosen` is what the plan uses; `picked` is
   // the TA's ticks, used once they press "Apply to all students". Reset per category.
   const existingIds = useMemo(() => existing.map((a) => a.id), [existing]);
   const existingKey = existingIds.join(",");
-  const [chosen, setChosen] = useState<Set<string> | null>(null);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const extraActiveRef = useRef(extraActive);
-  extraActiveRef.current = extraActive;
+  // kept as the UNticked ones, so everything (and a newly added planning quiz) starts ticked
+  const [chosenOff, setChosenOff] = useState<Set<string>>(new Set());
+  const [pickedOff, setPickedOff] = useState<Set<string>>(new Set());
+  // a plan being imported brings its own ticks: use them instead of the reset below
+  const restoreOffRef = useRef<Set<string> | null>(null);
   useEffect(() => {
-    setChosen(null);
-    const ids = existingKey ? existingKey.split(",") : [];
-    setPicked(new Set([...ids, ...(extraActiveRef.current ? [EXTRA_ID] : [])]));
+    const off = restoreOffRef.current ?? new Set<string>();
+    restoreOffRef.current = null;
+    setChosenOff(new Set(off));
+    setPickedOff(new Set(off));
   }, [cat, existingKey]);
-  // the planning assessment joins (or leaves) the ticks straight away
-  useEffect(() => {
-    const add = (s: Set<string>) => {
-      const next = new Set(s);
-      if (extraActive) next.add(EXTRA_ID);
-      else next.delete(EXTRA_ID);
-      return next;
-    };
-    setPicked((p) => add(p));
-    setChosen((c) => (c ? add(c) : c));
-  }, [extraActive]);
   const allIds = useMemo(() => [...existingIds, ...(extraActive ? [EXTRA_ID] : [])], [existingIds, extraActive]);
-  const chosenSet = useMemo(() => chosen ?? new Set(allIds), [chosen, allIds]);
+  const chosenSet = useMemo(() => new Set(allIds.filter((id) => !chosenOff.has(id))), [allIds, chosenOff]);
+  const picked = useMemo(() => new Set(allIds.filter((id) => !pickedOff.has(id))), [allIds, pickedOff]);
   const pickedChanged = picked.size !== chosenSet.size || [...picked].some((id) => !chosenSet.has(id));
 
   const ready =
     people.length > 0 &&
     planPossible > 0 &&
     !bufferError &&
+    !raiseError &&
     !planKError &&
     !(extraOn && canAddExtra && extraError) &&
     (fixedMode ? fixedNum !== null && !fixedError : targetNum !== null && !targetError);
@@ -305,9 +335,10 @@ export function CurvePlanner({
         step,
         fixedBonus: fixedMode ? fixedNum : null,
         buffer: bufferNum,
+        maxRaisePct: raiseNum,
       }
     );
-  }, [ready, people, scores, existing, planK, chosenSet, extra, weightAfter, method, fixedMode, targetNum, includeAbove, step, fixedNum, bufferNum]);
+  }, [ready, people, scores, existing, planK, chosenSet, extra, weightAfter, method, fixedMode, targetNum, includeAbove, step, fixedNum, bufferNum, raiseNum]);
 
   // ── marks typed in by hand: roll -> assessment -> value. Kept when settings change
   // (the rest re-balances around them) until the TA resets them.
@@ -372,15 +403,6 @@ export function CurvePlanner({
     .sort((a, b) => a.current - b.current || a.roll.localeCompare(b.roll, undefined, { numeric: true }));
   const nothingToSave = changes.length === 0 && newMarks.length === 0;
 
-  const capMessage = (item: PlanItem, total: number) =>
-    item.capReason === "below"
-      ? item.isNew
-        ? `Below-average students can't go above ${formatWeight(item.cap)} here (${formatWeight(bufferNum)} under full marks).`
-        : `Below-average students can't go above ${formatWeight(item.cap)} here (${formatWeight(bufferNum)} under the top score, never full marks).`
-      : item.capReason === "top"
-        ? `Can't pass the top score of ${formatWeight(item.cap)} on this assessment.`
-        : `Can't be above the max of ${formatWeight(total)}.`;
-
   function commitEdit(roll: string, item: PlanItem) {
     const key = `${roll}:${item.id}`;
     const raw = drafts[key];
@@ -390,14 +412,16 @@ export function CurvePlanner({
       delete next[key];
       return next;
     });
+    // the TA's own marks only need to be real marks: the planner's limits (below-average,
+    // top score, "total can't drop") are for its suggestions, not for what the TA decides
     const v = Number(raw);
+    const max = totalOfId.get(item.id) ?? item.cap;
+    const min = item.isNew ? 0 : (item.original ?? 0);
     let error = "";
     if (raw.trim() === "" || !Number.isFinite(v)) error = "Enter a number.";
-    else if (v < item.base - 1e-9)
-      error = item.isNew
-        ? `Can't be below ${formatWeight(item.base)}, or this student's total would drop.`
-        : `Can't be below the original ${formatWeight(item.base)}.`;
-    else if (v > item.cap + 1e-9) error = capMessage(item, totalOfId.get(item.id) ?? item.cap);
+    else if (v < min - 1e-9)
+      error = item.isNew ? "Can't be below 0." : `Can't be below the original ${formatWeight(min)}. The planner only adds marks.`;
+    else if (v > max + 1e-9) error = `Can't be above the max of ${formatWeight(max)}.`;
     setFieldErrors((e) => ({ ...e, [key]: error }));
     if (error) return;
     setHandEdits((prev) => {
@@ -420,6 +444,8 @@ export function CurvePlanner({
 
   function removeExtra() {
     setExtraOn(false);
+    setChosenOff((s) => new Set([...s].filter((id) => id !== EXTRA_ID)));
+    setPickedOff((s) => new Set([...s].filter((id) => id !== EXTRA_ID)));
     setHandEdits((prev) => {
       const next = new Map<string, Map<string, number>>();
       for (const [roll, m] of prev) {
@@ -458,7 +484,7 @@ export function CurvePlanner({
       setFieldErrors({});
     }
     setDrafts({});
-    setChosen(new Set(picked));
+    setChosenOff(new Set(pickedOff));
     setApplyAskOpen(false);
     toast.success(`Plan updated for all students using ${picked.size} assessment${picked.size === 1 ? "" : "s"}.`, { id: "curve-apply" });
   }
@@ -529,7 +555,8 @@ export function CurvePlanner({
         setNewTitle("");
         setExtraOn(false);
         setHandEdits(new Map());
-        setChosen(null);
+        setChosenOff(new Set());
+        setPickedOff(new Set());
         router.refresh();
         return;
       }
@@ -561,6 +588,152 @@ export function CurvePlanner({
     }
   }
 
+  // ── save a plan to a file, and load it back later
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [importNote, setImportNote] = useState<string[] | null>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const importingRef = useRef(false);
+  const marksPrint = (category: string) => {
+    const want = new Set(category === "overall" ? types : [category]);
+    const ids = new Set(assessments.filter((a) => want.has(a.type)).map((a) => a.id));
+    return fingerprint(marks.filter((m) => ids.has(m.assessment_id)).map((m) => `${m.roll_number}|${m.assessment_id}|${m.score ?? ""}`));
+  };
+
+  const planSavedAt = useRef(0);
+  function savePlan() {
+    if (Date.now() - planSavedAt.current < 1500) return; // a double click gives one file
+    planSavedAt.current = Date.now();
+    const data = {
+      kind: PLAN_KIND,
+      version: PLAN_VERSION,
+      savedAt: new Date().toISOString(),
+      scId,
+      classLabel,
+      settings: { category: cat, method, goal, fixedText, target, includeAbove, step, bufferText, raiseText, planKText },
+      off: [...chosenOff].filter((id) => allIds.includes(id)),
+      extra: extraOn && canAddExtra ? { title: newTitle, totalText: newTotalText, weightText: newWeightText } : null,
+      edits: [...handEdits].flatMap(([roll, m]) => [...m].map(([id, value]) => ({ roll, id, value }))),
+      marks: marksPrint(cat),
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const d = new Date();
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    a.href = url;
+    a.download = `tams-plan-${classLabel.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "class"}-${day}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast.success("Plan saved as a file. Use Import plan to open it again.", { id: "curve-plan" });
+  }
+
+  async function importPlan(file: File) {
+    if (importingRef.current) return;
+    importingRef.current = true;
+    try {
+      if (file.size > MAX_PLAN_FILE) throw new Error("That file is too big to be a TAMS plan.");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let p: any;
+      try {
+        p = JSON.parse(await file.text());
+      } catch {
+        throw new Error("That file isn't a TAMS plan.");
+      }
+      if (!p || p.kind !== PLAN_KIND) throw new Error("That file isn't a TAMS plan.");
+      if (p.version !== PLAN_VERSION) throw new Error("This plan was made by a different version of TAMS and can't be opened.");
+      if (p.scId !== scId) {
+        throw new Error(`This plan is for ${typeof p.classLabel === "string" ? p.classLabel : "another class"}. Open that class on Analytics to use it.`);
+      }
+      const st = p.settings || {};
+      const str = (v: unknown, fallback: string) => (typeof v === "string" ? v.slice(0, 50) : fallback);
+      const category = typeof st.category === "string" && (st.category === "overall" || types.includes(st.category)) ? st.category : null;
+      if (!category) throw new Error("The assessments this plan was made for aren't in this class any more.");
+      const when = new Date(typeof p.savedAt === "string" ? p.savedAt : "");
+      const notes: string[] = [Number.isNaN(when.getTime()) ? "Plan loaded." : `Plan from ${when.toLocaleString()} loaded.`];
+
+      // settings
+      setCategory(category);
+      setMethod(typeof st.method === "string" && Object.prototype.hasOwnProperty.call(METHODS, st.method) ? st.method : "fair");
+      setGoal(st.goal === "fixed" ? "fixed" : "target");
+      setFixedText(str(st.fixedText, ""));
+      setTarget(str(st.target, ""));
+      setIncludeAbove(st.includeAbove === true);
+      setStep([0.5, 1, 0.25, 0.01].includes(st.step) ? st.step : 0.5);
+      setBufferText(str(st.bufferText, "5"));
+      setRaiseText(str(st.raiseText, "25"));
+      setPlanKText({ quiz: str(st.planKText?.quiz, ""), assignment: str(st.planKText?.assignment, "") });
+
+      // planning assessment
+      const canExtra = ["quiz", "assignment", "cp"].includes(category);
+      const hasExtra = !!p.extra && typeof p.extra === "object" && canExtra;
+      if (hasExtra) {
+        setExtraOn(true);
+        setNewTitle(str(p.extra.title, "").slice(0, 100));
+        setNewTotalText(str(p.extra.totalText, "10"));
+        setNewWeightText(str(p.extra.weightText, ""));
+      } else {
+        setExtraOn(false);
+      }
+
+      // ticks
+      const known = new Set([...assessments.map((a) => a.id), EXTRA_ID]);
+      const off = new Set<string>((Array.isArray(p.off) ? p.off : []).filter((id: unknown) => typeof id === "string" && known.has(id)));
+      if (Array.isArray(p.off) && off.size < p.off.length) notes.push("Some assessments in the plan no longer exist and were left out.");
+      if (category !== cat) restoreOffRef.current = off;
+      setChosenOff(new Set(off));
+      setPickedOff(new Set(off));
+
+      // marks typed by hand: keep the ones that still make sense
+      const rolls = new Set(people.map((x) => x.roll));
+      const info = new Map(assessments.map((a) => [a.id, a]));
+      const edits = new Map<string, Map<string, number>>();
+      let dropped = 0;
+      for (const e of Array.isArray(p.edits) ? p.edits.slice(0, 20000) : []) {
+        const v = Number(e?.value);
+        const ok =
+          typeof e?.roll === "string" &&
+          rolls.has(e.roll) &&
+          typeof e?.id === "string" &&
+          Number.isFinite(v) &&
+          (e.id === EXTRA_ID
+            ? hasExtra && v >= 0 && v <= 1000
+            : !!info.get(e.id) &&
+              (scores.get(e.roll)?.get(e.id) ?? null) !== null &&
+              v >= (scores.get(e.roll)?.get(e.id) as number) - 1e-9 &&
+              v <= Number(info.get(e.id)!.total_marks) + 1e-9);
+        if (!ok) {
+          dropped++;
+          continue;
+        }
+        if (!edits.has(e.roll)) edits.set(e.roll, new Map());
+        edits.get(e.roll)!.set(e.id, round4(v));
+      }
+      setHandEdits(edits);
+      if (hasExtra) {
+        const t = (str(p.extra.title, "").trim() || NEW_TITLE[category] || "Bonus").slice(0, 100).toLowerCase();
+        if (assessments.some((a) => a.title.trim().toLowerCase() === t)) {
+          notes.push(`"${str(p.extra.title, "") || NEW_TITLE[category]}" already exists in this class, so this plan may have been saved before. Check the marks, and rename or remove the new ${SINGULAR[category] || "assessment"} if you still need it.`);
+        }
+      }
+      if (dropped > 0) notes.push(`${dropped} mark${dropped === 1 ? "" : "s"} you typed no longer fit (the student or mark changed) and ${dropped === 1 ? "was" : "were"} left out.`);
+      if (p.marks !== marksPrint(category)) {
+        notes.push("Marks in this class changed since the plan was saved, so the suggestions were worked out again with the current marks. Check them before saving.");
+      }
+      setDrafts({});
+      setFieldErrors({});
+      setExpanded(null);
+      setOpen(true);
+      setImportNote(notes);
+      toast.success("Plan imported.", { id: "curve-plan" });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't open that plan.", { id: "curve-plan" });
+    } finally {
+      importingRef.current = false;
+    }
+  }
+
   if (marked.length === 0) return null;
 
   const catLabel = CATEGORY_LABELS[cat]?.toLowerCase() ?? "";
@@ -584,8 +757,43 @@ export function CurvePlanner({
           </span>
         </button>
 
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = ""; // so the same file can be picked again
+            if (!f) return;
+            // don't throw away marks the TA typed without asking
+            if (activeEdits.size > 0) setPendingFile(f);
+            else importPlan(f);
+          }}
+        />
         {open && (
           <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="outline" onClick={savePlan} disabled={saving}>
+                <Download className="mr-1 h-3.5 w-3.5" /> Save plan
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()} disabled={saving}>
+                <Upload className="mr-1 h-3.5 w-3.5" /> Import plan
+              </Button>
+              <span className="text-xs text-muted-foreground">Save this plan as a file to finish or use it later.</span>
+            </div>
+            {importNote && (
+              <div className="flex items-start justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs">
+                <ul className="space-y-0.5">
+                  {importNote.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+                <button type="button" onClick={() => setImportNote(null)} aria-label="Close" className="rounded p-0.5 hover:bg-muted">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
               <label className="space-y-1">
                 <span className="text-xs text-muted-foreground">Category</span>
@@ -689,6 +897,27 @@ export function CurvePlanner({
                 />
                 {bufferError && <span className="block text-xs text-destructive">{bufferError}</span>}
               </label>
+              <label className="space-y-1">
+                <span className="text-xs text-muted-foreground">Most extra marks on one assessment (for every assessment)</span>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    inputMode="decimal"
+                    min={1}
+                    max={100}
+                    step="any"
+                    value={raiseText}
+                    onChange={(e) => setRaiseText(e.target.value)}
+                    onWheel={(e) => e.currentTarget.blur()}
+                    placeholder="no limit"
+                    aria-label="Most extra marks on one assessment, percent of its total"
+                    aria-invalid={!!raiseError}
+                    className="h-9 w-24"
+                  />
+                  <span className="text-xs text-muted-foreground">% of its total (e.g. 25% of 35 = +8.75 at most)</span>
+                </div>
+                {raiseError && <span className="block text-xs text-destructive">{raiseError}</span>}
+              </label>
               {planKInfo
                 .filter((x) => (cat === "overall" ? types.includes(x.t) : cat === x.t))
                 .map((x) => {
@@ -742,14 +971,14 @@ export function CurvePlanner({
                 <div className="flex gap-1 text-xs">
                   <button
                     type="button"
-                    onClick={() => setPicked(new Set(allIds))}
+                    onClick={() => setPickedOff(new Set())}
                     className="rounded px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
                   >
                     Select all
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPicked(new Set())}
+                    onClick={() => setPickedOff(new Set(allIds))}
                     className="rounded px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
                   >
                     Clear
@@ -772,10 +1001,10 @@ export function CurvePlanner({
                         type="checkbox"
                         checked={on}
                         onChange={(e) =>
-                          setPicked((prev) => {
+                          setPickedOff((prev) => {
                             const next = new Set(prev);
-                            if (e.target.checked) next.add(id);
-                            else next.delete(id);
+                            if (e.target.checked) next.delete(id);
+                            else next.add(id);
                             return next;
                           })
                         }
@@ -887,6 +1116,8 @@ export function CurvePlanner({
               Limits: absent or missing marks never get extra marks. Quizzes dropped by best-of can get extra marks and may then
               count. Nobody passes the top score on an assessment unless the student with the top score gets more too.
               Below-average students never get full marks and stay {formatWeight(bufferNum)} under the top score.
+              {raiseNum ? ` No assessment gains more than ${formatWeight(raiseNum)}% of its total.` : ""} Marks you type yourself
+              only have to be between the original and the max.
             </p>
             {bestOfDiffers && (
               <p className="text-xs text-amber-700 dark:text-amber-400">
@@ -1014,7 +1245,7 @@ export function CurvePlanner({
                                             <th>Assessment</th>
                                             <th className="tams-numeral">Original</th>
                                             <th className="tams-numeral">New</th>
-                                            <th className="tams-numeral">Limit</th>
+                                            <th className="tams-numeral">Plan limit</th>
                                             <th className="tams-numeral">Max</th>
                                           </tr>
                                         </thead>
@@ -1051,10 +1282,13 @@ export function CurvePlanner({
                                                     type="number"
                                                     inputMode="decimal"
                                                     step="any"
-                                                    min={i.base}
-                                                    max={i.cap}
+                                                    min={i.isNew ? 0 : (i.original ?? 0)}
+                                                    max={totalOfId.get(id)}
                                                     value={drafts[key] ?? String(value)}
-                                                    onChange={(e) => setDrafts((d) => ({ ...d, [key]: e.target.value }))}
+                                                    onChange={(e) => {
+                                                      setDrafts((d) => ({ ...d, [key]: e.target.value }));
+                                                      if (fieldErrors[key]) setFieldErrors((f) => ({ ...f, [key]: "" }));
+                                                    }}
                                                     onBlur={() => commitEdit(r.roll, i)}
                                                     onKeyDown={(e) => {
                                                       if (e.key === "Enter") {
@@ -1078,10 +1312,12 @@ export function CurvePlanner({
                                                   className="tams-numeral text-muted-foreground"
                                                   data-tip={
                                                     i.capReason === "below"
-                                                      ? "Below average: never full marks, under the top score"
+                                                      ? "The planner keeps below-average students under this. You can type more yourself."
                                                       : i.capReason === "top"
-                                                        ? "Can't pass the top score"
-                                                        : "Up to full marks"
+                                                        ? "The planner doesn't pass the top score. You can type more yourself."
+                                                        : i.capReason === "raise"
+                                                          ? "The most extra marks setting. You can type more yourself."
+                                                          : "Up to full marks"
                                                   }
                                                 >
                                                   {formatWeight(i.cap)}
@@ -1152,6 +1388,30 @@ export function CurvePlanner({
                 Replace with new plan
               </Button>
               <Button onClick={() => applyPicked(true)}>Keep my edits</Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+
+        <AlertDialog open={!!pendingFile} onOpenChange={(o) => !o && setPendingFile(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Replace the current plan?</AlertDialogTitle>
+              <AlertDialogDescription>
+                You typed in marks yourself for {activeEdits.size} student{activeEdits.size === 1 ? "" : "s"}. Importing replaces the whole plan, so those
+                marks will be lost. Use Save plan first if you want to keep them.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <Button
+                onClick={() => {
+                  const f = pendingFile;
+                  setPendingFile(null);
+                  if (f) importPlan(f);
+                }}
+              >
+                Import anyway
+              </Button>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
@@ -1241,11 +1501,21 @@ export function CurvePlanner({
               ) : (
                 passwordError && <p className="text-xs text-destructive">{passwordError}</p>
               )}
+              {stale && (
+                <p className="text-xs text-muted-foreground">
+                  To keep this plan, press Save plan first. After reloading, use Import plan and it will be worked out again with the new marks.
+                </p>
+              )}
               <div className="flex justify-end gap-2">
                 {stale ? (
-                  <Button type="button" onClick={() => window.location.reload()}>
-                    Reload page
-                  </Button>
+                  <>
+                    <Button type="button" variant="outline" onClick={savePlan}>
+                      <Download className="mr-1 h-3.5 w-3.5" /> Save plan
+                    </Button>
+                    <Button type="button" onClick={() => window.location.reload()}>
+                      Reload page
+                    </Button>
+                  </>
                 ) : (
                   <>
                     <Button type="button" variant="outline" disabled={saving} onClick={() => setPasswordOpen(false)}>

@@ -24,6 +24,8 @@ export type CurveOptions = {
   step: number; // round new marks to this (0.5, 1, 0.01)
   fixedBonus?: number | null; // "same bonus": exactly this many absolutes, no target
   buffer?: number; // below-average students stay this many marks under the top score
+  // the most one existing assessment can gain, as a % of its total (null = no limit)
+  maxRaisePct?: number | null;
 };
 
 export type CurveSetup = {
@@ -45,7 +47,7 @@ export type PlanItem = {
   base: number; // where extra marks start from (the new one: enough that the total doesn't drop)
   suggested: number;
   cap: number; // highest mark the rules allow
-  capReason: "max" | "top" | "below";
+  capReason: "max" | "top" | "below" | "raise";
 };
 
 export type StudentPlan = {
@@ -281,6 +283,14 @@ export function buildPlan(
           } else {
             cap = topNow.get(a.id) ?? t; // up to the top score, not past it
             reason = "top";
+          }
+        }
+        // no big jumps: an existing mark can gain at most maxRaisePct% of the total
+        if (a.id !== extraA?.id && opts.maxRaisePct) {
+          const most = b + (opts.maxRaisePct / 100) * a.total;
+          if (most < cap - 1e-9) {
+            cap = most;
+            reason = "raise";
           }
         }
         caps.set(a.id, clean(Math.max(b, Math.min(a.total, cap))));
