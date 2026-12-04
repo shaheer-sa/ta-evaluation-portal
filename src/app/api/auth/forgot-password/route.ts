@@ -7,7 +7,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { z } from "zod";
 import { escapeLikePattern } from "@/lib/identifiers";
 import { sendResetRequestEmail } from "@/lib/email/gmail";
-import { startPush } from "@/lib/push";
+import { startPush } from "@/lib/notifications/push";
 
 const schema = z.object({
   identifier: z.string().min(1, "Enter your email or roll number"),

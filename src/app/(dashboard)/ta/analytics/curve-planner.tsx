@@ -27,8 +27,8 @@ import {
   type CurveMethod,
   type CurveScores,
   type PlanItem,
-} from "@/lib/curve";
-import type { BestOfSettings } from "@/lib/analytics-rank";
+} from "@/lib/grading/curve";
+import type { BestOfSettings } from "@/lib/grading/analytics-rank";
 import type { AssessmentPerformance, MarkEntry, RankedPerformance } from "./performance-table";
 
 const CATEGORY_LABELS: Record<string, string> = {

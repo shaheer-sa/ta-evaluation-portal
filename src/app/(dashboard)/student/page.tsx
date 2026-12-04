@@ -1,11 +1,11 @@
 import { createClient } from "@/lib/supabase/server";
-import { StatStrip, GradeCard, CourseGrade, GradesGrid } from "@/components/student/GradesOverview";
+import { StatStrip, GradeCard, CourseGrade, GradesGrid } from "@/components/grades/grades-overview";
 import {
   Card,
   CardContent,
 } from "@/components/ui/card";
 import type { Database } from "@/types/database";
-import { bestOfFromSectionCourse, countedAssessmentIds } from "@/lib/best-of";
+import { bestOfFromSectionCourse, countedAssessmentIds } from "@/lib/grading/best-of";
 
 type EnrollmentRow = {
   id: string;

@@ -1,7 +1,7 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "@/components/ui/accordion";
 import { formatWeight } from "@/lib/format";
-import type { CourseReport } from "@/lib/course-report";
+import type { CourseReport } from "@/lib/grading/course-report";
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const pct = (obtained: number, weight: number) => (weight > 0 ? `${Math.round((obtained / weight) * 1000) / 10}%` : "—");

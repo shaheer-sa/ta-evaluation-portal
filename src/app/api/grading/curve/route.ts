@@ -6,7 +6,7 @@ import { createClient as createPlainClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createRateLimiter } from "@/lib/rate-limit";
-import { notifyMarksUpdated } from "@/lib/marks-notify";
+import { notifyMarksUpdated } from "@/lib/notifications/marks-notify";
 
 // password tries for this action: 5 per 10 minutes per TA (when rate limiting is set up)
 const passwordLimit = createRateLimiter({ tokens: 5, window: "10 m" });

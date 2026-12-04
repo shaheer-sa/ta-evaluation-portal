@@ -5,8 +5,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { formatReleaseDate, KIND_LABELS, type UpdateKind } from "@/lib/updates";
 import { useUpdates } from "@/components/updates/updates-provider";
-import { MarksEmailToggle } from "@/components/updates/marks-email-toggle";
-import { PushToggle } from "@/components/push-toggle";
+import { MarksEmailToggle } from "@/components/notifications/marks-email-toggle";
+import { PushToggle } from "@/components/notifications/push-toggle";
 import { MailWarning } from "lucide-react";
 
 const KIND_STYLES: Record<UpdateKind, string> = {

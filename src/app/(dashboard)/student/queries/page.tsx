@@ -1,6 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
-import StudentQueriesClient from "./client-page";
-import type { EnrollmentRow, AssessmentRow } from "./client-page";
+import StudentQueriesClient from "./queries-client";
+import type { EnrollmentRow, AssessmentRow } from "./queries-client";
 
 interface PageProps {
   searchParams: Promise<{ enrollment?: string; open?: string }>;

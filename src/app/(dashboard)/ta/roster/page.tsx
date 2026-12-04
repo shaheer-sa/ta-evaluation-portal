@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import RosterClient from "./roster-client";
 import type { SectionCourseRow, EnrollmentRow, AssessmentRow } from "./roster-client";
-import { sortAssessments } from "@/lib/assessment-order";
+import { sortAssessments } from "@/lib/grading/assessment-order";
 
 interface PageProps {
   searchParams: Promise<{ sc?: string; student?: string; q?: string }>;

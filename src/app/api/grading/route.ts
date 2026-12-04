@@ -3,7 +3,7 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createRateLimiter } from "@/lib/rate-limit";
-import { notifyMarksUpdated } from "@/lib/marks-notify";
+import { notifyMarksUpdated } from "@/lib/notifications/marks-notify";
 
 const gradingRateLimit = createRateLimiter({ tokens: 60, window: "10 m" });
 

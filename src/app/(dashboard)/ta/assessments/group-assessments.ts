@@ -1,4 +1,4 @@
-import { sortAssessments } from "@/lib/assessment-order";
+import { sortAssessments } from "@/lib/grading/assessment-order";
 
 export type SectionCourseInfo = {
   id: string;

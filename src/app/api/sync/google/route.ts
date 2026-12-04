@@ -4,7 +4,7 @@ import { google } from "googleapis";
 import { escapeLikePattern } from "@/lib/identifiers";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { notifyMarksUpdated } from "@/lib/marks-notify";
+import { notifyMarksUpdated } from "@/lib/notifications/marks-notify";
 import type { Database } from "@/types/database";
 import { createRateLimiter } from "@/lib/rate-limit";
 

@@ -5,7 +5,7 @@
 // that class that hasn't been emailed yet, the new assessment names are added
 // to it instead of creating another one (so saving twice doesn't spam).
 import type { createAdminClient } from "@/lib/supabase/admin";
-import { pushForNotifications } from "@/lib/push";
+import { pushForNotifications } from "@/lib/notifications/push";
 
 type Admin = ReturnType<typeof createAdminClient>;
 

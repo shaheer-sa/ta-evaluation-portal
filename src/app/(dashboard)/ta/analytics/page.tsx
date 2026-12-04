@@ -1,13 +1,13 @@
 import { createClient } from "@/lib/supabase/server";
 import { Card, CardContent } from "@/components/ui/card";
 import { SectionPicker, type PickerOption } from "./section-picker";
-import { rankStudents, possibleByType } from "@/lib/analytics-rank";
+import { rankStudents, possibleByType } from "@/lib/grading/analytics-rank";
 import { AssessmentStats } from "./assessment-stats";
 import { FeatureNote } from "@/components/updates/feature-note";
 import { TopStudents } from "./top-students";
 import { ClassAverages } from "./class-averages";
 import { CurvePlanner } from "./curve-planner";
-import { sortAssessments } from "@/lib/assessment-order";
+import { sortAssessments } from "@/lib/grading/assessment-order";
 import { PerformanceTable, type StudentPerformance, type AssessmentPerformance, type MarkEntry } from "./performance-table";
 
 export default async function AnalyticsPage(props: {

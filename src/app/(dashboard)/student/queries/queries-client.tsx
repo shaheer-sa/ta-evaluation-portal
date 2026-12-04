@@ -5,7 +5,7 @@ import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { fetchJson } from "@/lib/fetch-json";
 import { Loader2, Plus, MessageSquare } from "lucide-react";
-import { QueryThread } from "@/components/query-thread";
+import { QueryThread } from "@/components/queries/query-thread";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";

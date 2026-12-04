@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, Outfit, JetBrains_Mono } from "next/font/google";
-import { ThemedToaster } from "@/components/themed-toaster";
-import { InstallWatch } from "@/components/install-watch";
+import { ThemedToaster } from "@/components/theme/themed-toaster";
+import { InstallWatch } from "@/components/install/install-watch";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import { themeInitScript } from "@/lib/theme";
 

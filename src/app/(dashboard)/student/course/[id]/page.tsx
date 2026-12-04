@@ -2,8 +2,8 @@ import { createClient } from "@/lib/supabase/server";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft } from "lucide-react";
-import { loadCourseReport } from "@/lib/course-report";
-import { CourseReportView } from "@/components/course-report-view";
+import { loadCourseReport } from "@/lib/grading/course-report";
+import { CourseReportView } from "@/components/grades/course-report-view";
 import { FeatureNote } from "@/components/updates/feature-note";
 import type { Database } from "@/types/database";
 

@@ -2,8 +2,8 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
 import { Button } from "@/components/ui/button";
-import { loadCourseReport } from "@/lib/course-report";
-import { CourseReportView } from "@/components/course-report-view";
+import { loadCourseReport } from "@/lib/grading/course-report";
+import { CourseReportView } from "@/components/grades/course-report-view";
 
 export const metadata = { title: "Student Report — TAMS" };
 

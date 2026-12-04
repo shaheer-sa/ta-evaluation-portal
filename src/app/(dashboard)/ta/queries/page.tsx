@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Loader2, MessageSquare, PencilLine } from "lucide-react";
 import Link from "next/link";
 import { fetchJson } from "@/lib/fetch-json";
-import { QueryThread } from "@/components/query-thread";
+import { QueryThread } from "@/components/queries/query-thread";
 import { Button } from "@/components/ui/button";
 import {
   Card,

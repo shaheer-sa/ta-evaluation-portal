@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { formatWeight } from "@/lib/format";
-import { possibleWeight, type BestOfSettings } from "@/lib/analytics-rank";
+import { possibleWeight, type BestOfSettings } from "@/lib/grading/analytics-rank";
 import type { AssessmentPerformance, MarkEntry, RankedPerformance } from "./performance-table";
 
 // the parts of the course a TA can see averages for (mid/final aren't in Analytics)

@@ -8,7 +8,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import type { Database } from "@/types/database";
 import { sendQueryEmail } from "@/lib/email/gmail";
 import { formatStatus } from "@/lib/format";
-import { startPush } from "@/lib/push";
+import { startPush } from "@/lib/notifications/push";
 
 import { createRateLimiter } from "@/lib/rate-limit";
 

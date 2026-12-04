@@ -6,7 +6,7 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendQueryEmail } from "@/lib/email/gmail";
-import { startPush } from "@/lib/push";
+import { startPush } from "@/lib/notifications/push";
 import { createRateLimiter } from "@/lib/rate-limit";
 
 const replyRateLimit = createRateLimiter({ tokens: 20, window: "10 m" });

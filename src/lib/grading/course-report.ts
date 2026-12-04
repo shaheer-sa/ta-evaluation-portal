@@ -1,8 +1,8 @@
 // One student's marks in one class, worked out the same way everywhere:
 // the student's course page and the TA's "view report" page both use this,
 // so they always show the same numbers. best-of rules are applied.
-import { sortAssessments } from "@/lib/assessment-order";
-import { bestOfFromSectionCourse, countedAssessmentIds, type BestOf } from "@/lib/best-of";
+import { sortAssessments } from "@/lib/grading/assessment-order";
+import { bestOfFromSectionCourse, countedAssessmentIds, type BestOf } from "@/lib/grading/best-of";
 
 type Supabase = Awaited<ReturnType<typeof import("@/lib/supabase/server").createClient>>;
 

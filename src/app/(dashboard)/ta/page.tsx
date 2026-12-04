@@ -2,7 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import Link from "next/link";
 import { Users, BookOpen, FileQuestion, ClipboardList } from "lucide-react";
 import { formatStatus } from "@/lib/format";
-import { rankStudents } from "@/lib/analytics-rank";
+import { rankStudents } from "@/lib/grading/analytics-rank";
 import type { AssessmentPerformance, StudentPerformance } from "./analytics/performance-table";
 import { AtRiskCard, type AtRiskClass } from "./at-risk-card";
 

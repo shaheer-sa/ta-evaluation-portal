@@ -1,8 +1,11 @@
 -- ============================================================================
 -- TAMS database schema
 --
--- Matches the live production database as of 2026-10-23
--- (rebuilt from the live catalog + migrations 01-06 in supabase/migrations).
+-- Matches the live production database after migrations 01-12
+-- (everything in supabase/migrations, last one 2026-11-22).
+--
+-- Sections, in order: tables, indexes, functions, function access, triggers,
+-- row level security, table access for the api, storage.
 --
 -- Use this ONLY to set up a brand new, empty Supabase project.
 -- NEVER run it against the live database: it is not idempotent and will fail
@@ -23,6 +26,7 @@ create table public.profiles (
   must_change_password boolean not null default true,
   role text not null,
   roll_number text,
+  marks_email boolean not null default false, -- student wants the daily "new marks" email (migration 11)
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint profiles_pkey PRIMARY KEY (id),
@@ -173,6 +177,7 @@ create table public.notifications (
   related_id uuid,
   title text not null,
   type text not null,
+  emailed_at timestamptz, -- when it went out in an email, so nobody is emailed twice (migration 11)
   created_at timestamptz not null default now(),
   constraint notifications_pkey PRIMARY KEY (id),
   constraint notifications_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES profiles(id) ON DELETE CASCADE
@@ -213,6 +218,57 @@ create table public.query_attachments (
   constraint query_attachments_query_id_fkey FOREIGN KEY (query_id) REFERENCES queries(id) ON DELETE CASCADE
 );
 
+-- students report problems with the site; up to 3 screenshots each, kept in
+-- the private "issue-screenshots" bucket (migrations 08, 09)
+create table public.issue_reports (
+  id uuid not null default gen_random_uuid(),
+  reporter_id uuid not null,
+  category text not null,
+  message text not null,
+  page_url text,
+  user_agent text,
+  status text not null default 'open',
+  screenshot_paths text[] not null default '{}',
+  created_at timestamptz not null default now(),
+  resolved_at timestamptz,
+  constraint issue_reports_pkey primary key (id),
+  constraint issue_reports_reporter_id_fkey foreign key (reporter_id) references public.profiles(id) on delete cascade,
+  constraint issue_reports_category_check check (category in ('bug', 'display', 'login', 'suggestion', 'other')),
+  constraint issue_reports_message_check check (char_length(message) between 10 and 2000),
+  constraint issue_reports_page_url_check check (page_url is null or char_length(page_url) <= 500),
+  constraint issue_reports_user_agent_check check (user_agent is null or char_length(user_agent) <= 500),
+  constraint issue_reports_status_check check (status in ('open', 'fixed')),
+  constraint issue_reports_screenshots_check check (cardinality(screenshot_paths) <= 3)
+);
+
+-- what each user has already seen, so it follows them across devices:
+-- release notes ("release:<id>"), feature notes ("note:<id>") and release
+-- emails already sent ("mail:<id>") (migrations 10, 11)
+create table public.user_seen (
+  user_id uuid not null,
+  key text not null,
+  seen_at timestamptz not null default now(),
+  constraint user_seen_pkey primary key (user_id, key),
+  constraint user_seen_user_id_fkey foreign key (user_id) references public.profiles(id) on delete cascade,
+  constraint user_seen_key_check check (key ~ '^(release|note|mail):[a-z0-9-]{1,80}$')
+);
+
+-- push notifications: one row per device/browser that turned them on (migration 12)
+create table public.push_subscriptions (
+  id uuid not null default gen_random_uuid(),
+  user_id uuid not null,
+  endpoint text not null,
+  p256dh text not null,
+  auth text not null,
+  user_agent text,
+  created_at timestamptz not null default now(),
+  constraint push_subscriptions_pkey primary key (id),
+  constraint push_subscriptions_endpoint_key unique (endpoint),
+  constraint push_subscriptions_user_id_fkey foreign key (user_id) references public.profiles(id) on delete cascade,
+  constraint push_subscriptions_endpoint_check check (endpoint ~ '^https://' and char_length(endpoint) <= 1000),
+  constraint push_subscriptions_keys_check check (char_length(p256dh) <= 200 and char_length(auth) <= 100)
+);
+
 -- ── Indexes ─────────────────────────────────────────────────────────────────
 
 CREATE INDEX idx_activity_logs_actor ON public.activity_logs USING btree (actor_id);
@@ -236,6 +292,10 @@ CREATE INDEX idx_section_courses_course ON public.section_courses USING btree (c
 CREATE INDEX idx_section_courses_section ON public.section_courses USING btree (section_id);
 CREATE INDEX idx_sections_term ON public.sections USING btree (term_id);
 CREATE UNIQUE INDEX one_active_term_only ON public.terms USING btree (is_active) WHERE is_active;
+CREATE INDEX idx_issue_reports_created ON public.issue_reports USING btree (created_at desc);
+CREATE INDEX idx_issue_reports_reporter ON public.issue_reports USING btree (reporter_id);
+CREATE INDEX idx_notifications_digest ON public.notifications USING btree (type, emailed_at) WHERE emailed_at IS NULL;
+CREATE INDEX idx_push_subscriptions_user ON public.push_subscriptions USING btree (user_id);
 
 -- ── Functions ───────────────────────────────────────────────────────────────
 
@@ -868,6 +928,9 @@ alter table public.notifications enable row level security;
 alter table public.activity_logs enable row level security;
 alter table public.announcements enable row level security;
 alter table public.query_attachments enable row level security;
+alter table public.issue_reports enable row level security;
+alter table public.user_seen enable row level security;
+alter table public.push_subscriptions enable row level security;
 
 -- activity_logs
 create policy activity_logs_ta_all on public.activity_logs as permissive for all to public
@@ -1013,64 +1076,7 @@ create policy terms_ta_all on public.terms as permissive for all to public
   using (is_ta())
   with check (is_ta());
 
--- ── Issue reports (migration 08) ─────────────────────────────
-create table if not exists public.issue_reports (
-  id uuid not null default gen_random_uuid(),
-  reporter_id uuid not null,
-  category text not null,
-  message text not null,
-  page_url text,
-  user_agent text,
-  status text not null default 'open',
-  created_at timestamptz not null default now(),
-  resolved_at timestamptz,
-  constraint issue_reports_pkey primary key (id),
-  constraint issue_reports_reporter_id_fkey foreign key (reporter_id) references public.profiles(id) on delete cascade,
-  constraint issue_reports_category_check check (category in ('bug', 'display', 'login', 'suggestion', 'other')),
-  constraint issue_reports_message_check check (char_length(message) between 10 and 2000),
-  constraint issue_reports_page_url_check check (page_url is null or char_length(page_url) <= 500),
-  constraint issue_reports_user_agent_check check (user_agent is null or char_length(user_agent) <= 500),
-  constraint issue_reports_status_check check (status in ('open', 'fixed'))
-);
-
-create index if not exists idx_issue_reports_created on public.issue_reports (created_at desc);
-create index if not exists idx_issue_reports_reporter on public.issue_reports (reporter_id);
-
-alter table public.issue_reports enable row level security;
-
-drop policy if exists issue_reports_student_insert_own on public.issue_reports;
-create policy issue_reports_student_insert_own on public.issue_reports as permissive for insert to public
-  with check ((reporter_id = auth.uid()) and (status = 'open') and (resolved_at is null) and is_active_student());
-
-drop policy if exists issue_reports_student_select_own on public.issue_reports;
-create policy issue_reports_student_select_own on public.issue_reports as permissive for select to public
-  using ((reporter_id = auth.uid()) and is_active_student());
-
-drop policy if exists issue_reports_ta_all on public.issue_reports;
-create policy issue_reports_ta_all on public.issue_reports as permissive for all to public
-  using (is_ta())
-  with check (is_ta());
-
--- ── Issue report screenshots (migration 09) ─────────────────
--- screenshots on issue reports: up to 3 images per report, kept in a private
--- storage bucket. only the server (service role) reads/writes the bucket; the
--- ta sees them through short-lived signed links.
-
-alter table public.issue_reports
-  add column if not exists screenshot_paths text[] not null default '{}';
-
-do $$
-begin
-  if not exists (
-    select 1 from pg_constraint where conname = 'issue_reports_screenshots_check'
-  ) then
-    alter table public.issue_reports
-      add constraint issue_reports_screenshots_check check (cardinality(screenshot_paths) <= 3);
-  end if;
-end $$;
-
--- a student can only attach files from their own folder (<their id>/...)
-drop policy if exists issue_reports_student_insert_own on public.issue_reports;
+-- issue_reports (a student can only attach files from their own folder: <their id>/...)
 create policy issue_reports_student_insert_own on public.issue_reports as permissive for insert to public
   with check (
     (reporter_id = auth.uid())
@@ -1082,97 +1088,46 @@ create policy issue_reports_student_insert_own on public.issue_reports as permis
       where p.path not like (auth.uid()::text || '/%')
     )
   );
+create policy issue_reports_student_select_own on public.issue_reports as permissive for select to public
+  using ((reporter_id = auth.uid()) and is_active_student());
+create policy issue_reports_ta_all on public.issue_reports as permissive for all to public
+  using (is_ta())
+  with check (is_ta());
 
--- private bucket, 2 MB per image, images only
-insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('issue-screenshots', 'issue-screenshots', false, 2097152, array['image/jpeg', 'image/png', 'image/webp'])
-on conflict (id) do nothing;
+-- user_seen
+create policy user_seen_select_own on public.user_seen as permissive for select to authenticated
+  using (user_id = auth.uid());
+create policy user_seen_insert_own on public.user_seen as permissive for insert to authenticated
+  with check (user_id = auth.uid());
 
--- ── Report access + seen updates (migration 10) ─────────────
--- 1) issue reports: give the api roles explicit access to the table.
---    projects that don't auto-expose new tables to the api refuse inserts
---    otherwise ("permission denied"), which made reports fail to send.
+-- push_subscriptions (saving one is done by the server, which may move a
+-- device from one account to another when someone else signs in on it)
+create policy push_subscriptions_select_own on public.push_subscriptions as permissive for select to authenticated
+  using (user_id = auth.uid());
+create policy push_subscriptions_delete_own on public.push_subscriptions as permissive for delete to authenticated
+  using (user_id = auth.uid());
+
+-- ── Table access for the api (migrations 10, 12) ────────────────────────────
+-- projects that don't auto-expose new tables to the api refuse requests
+-- without these ("permission denied")
+
 grant select, insert, update, delete on table public.issue_reports to authenticated;
 grant all on table public.issue_reports to service_role;
 revoke all on table public.issue_reports from anon;
-
--- 2) what each user has already seen: release notes ("release:<id>") and
---    new-feature notes ("note:<id>"). kept in the database so it follows
---    the user across devices.
-create table if not exists public.user_seen (
-  user_id uuid not null,
-  key text not null,
-  seen_at timestamptz not null default now(),
-  constraint user_seen_pkey primary key (user_id, key),
-  constraint user_seen_user_id_fkey foreign key (user_id) references public.profiles(id) on delete cascade,
-  constraint user_seen_key_check check (key ~ '^(release|note):[a-z0-9-]{1,80}$')
-);
-
-alter table public.user_seen enable row level security;
-
-drop policy if exists user_seen_select_own on public.user_seen;
-create policy user_seen_select_own on public.user_seen as permissive for select to authenticated
-  using (user_id = auth.uid());
-
-drop policy if exists user_seen_insert_own on public.user_seen;
-create policy user_seen_insert_own on public.user_seen as permissive for insert to authenticated
-  with check (user_id = auth.uid());
 
 grant select, insert on table public.user_seen to authenticated;
 grant all on table public.user_seen to service_role;
 revoke all on table public.user_seen from anon;
 
--- ── Daily digest (migration 11) ──────────────────────────────
--- daily email digest support
--- 1) notifications remember when they were included in an email, so a
---    student is never emailed about the same marks twice
-alter table public.notifications
-  add column if not exists emailed_at timestamptz;
-
-create index if not exists idx_notifications_digest
-  on public.notifications (type, emailed_at)
-  where emailed_at is null;
-
--- 2) user_seen can also record "mail:<release id>" (release note emailed),
---    so each student gets at most one email per release
-alter table public.user_seen drop constraint if exists user_seen_key_check;
-alter table public.user_seen
-  add constraint user_seen_key_check check (key ~ '^(release|note|mail):[a-z0-9-]{1,80}$');
-
--- 3) students can choose to get the daily "new marks" email (off by default)
-alter table public.profiles
-  add column if not exists marks_email boolean not null default false;
-
--- push notifications: one row per device/browser that turned them on
-create table if not exists public.push_subscriptions (
-  id uuid not null default gen_random_uuid(),
-  user_id uuid not null,
-  endpoint text not null,
-  p256dh text not null,
-  auth text not null,
-  user_agent text,
-  created_at timestamptz not null default now(),
-  constraint push_subscriptions_pkey primary key (id),
-  constraint push_subscriptions_endpoint_key unique (endpoint),
-  constraint push_subscriptions_user_id_fkey foreign key (user_id) references public.profiles(id) on delete cascade,
-  constraint push_subscriptions_endpoint_check check (endpoint ~ '^https://' and char_length(endpoint) <= 1000),
-  constraint push_subscriptions_keys_check check (char_length(p256dh) <= 200 and char_length(auth) <= 100)
-);
-
-create index if not exists idx_push_subscriptions_user on public.push_subscriptions (user_id);
-
-alter table public.push_subscriptions enable row level security;
-
-drop policy if exists push_subscriptions_select_own on public.push_subscriptions;
-create policy push_subscriptions_select_own on public.push_subscriptions as permissive for select to authenticated
-  using (user_id = auth.uid());
-
-drop policy if exists push_subscriptions_delete_own on public.push_subscriptions;
-create policy push_subscriptions_delete_own on public.push_subscriptions as permissive for delete to authenticated
-  using (user_id = auth.uid());
-
--- saving a subscription is done by the server (it may move a device from one
--- account to another when someone else signs in on it)
 grant select, delete on table public.push_subscriptions to authenticated;
 grant all on table public.push_subscriptions to service_role;
 revoke all on table public.push_subscriptions from anon;
+
+-- ── Storage (migration 09) ──────────────────────────────────────────────────
+-- issue report screenshots: private bucket, 2 MB per image, images only.
+-- only the server (service role) reads/writes it; the ta sees them through
+-- short-lived signed links.
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('issue-screenshots', 'issue-screenshots', false, 2097152, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do nothing;

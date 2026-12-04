@@ -9,11 +9,11 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { DeleteAssessmentButton } from "@/components/delete-assessment-button";
-import { EditAssessmentDialog } from "@/components/edit-assessment-dialog";
+import { DeleteAssessmentButton } from "@/components/assessments/delete-assessment-button";
+import { EditAssessmentDialog } from "@/components/assessments/edit-assessment-dialog";
 import { deleteAssessment, updateCategorySettings } from "./actions";
 import { formatWeight } from "@/lib/format";
-import { autoWeight, categoryTotal } from "@/lib/category-weight";
+import { autoWeight, categoryTotal } from "@/lib/grading/category-weight";
 import { groupAssessments, sectionCourseLabel } from "./group-assessments";
 import type { AssessmentItem, SectionCourseInfo } from "./group-assessments";
 

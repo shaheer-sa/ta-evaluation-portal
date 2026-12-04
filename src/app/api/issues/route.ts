@@ -11,7 +11,7 @@ import {
   sendIssueReportThanksEmail,
   sendIssueResolvedEmail,
 } from "@/lib/email/gmail";
-import { startPush } from "@/lib/push";
+import { startPush } from "@/lib/notifications/push";
 
 // a few reports per student per hour is plenty, stops spam
 const reportRateLimit = createRateLimiter({ tokens: 5, window: "1 h" });

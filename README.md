@@ -112,16 +112,36 @@ Email delivery uses Gmail SMTP (nodemailer). Set `GMAIL_USER` and `GMAIL_APP_PAS
 ```
 src/
   app/
-    (auth)/          login, forgot-password, reset-password
-    (dashboard)/     ta/* and student/* routes
-    api/             route handlers (auth, grading, queries, sync)
-  components/        shared components + shadcn/ui primitives
+    (auth)/            login, first login, forgot and reset password
+    (dashboard)/       ta/* and student/* pages
+    api/               route handlers (auth, grading, queries, sync, push, cron)
+  components/
+    ui/                shadcn/ui building blocks
+    react-bits/        animated pieces (sidebar, click spark, bento, buttons)
+    shell/             menu items and the page loading bar
+    theme/             dark mode toggle and themed toasts
+    notifications/     bell, push and marks email toggles
+    updates/           what's new, release popup, feature notes
+    install/           install app button
+    issues/            report an issue, screenshots
+    assessments/       edit and delete assessment
+    grades/            student marks views
+    queries/           query conversation
+    roster/            reset password button
+    forms/             shared form and edit/delete helpers
   lib/
-    supabase/        browser, server, middleware and admin clients
-    auth-guard.ts    requireTA() guard for Server Actions
-    email/           Gmail SMTP (nodemailer)
-  types/database.ts  Postgres schema types
-supabase/schema.sql  tables, RLS policies, functions, triggers
+    supabase/          browser, server, middleware and admin clients
+    email/             Gmail SMTP (nodemailer)
+    grading/           best of, weights, ranking, course report, curve planner maths
+    notifications/     push and marks notifications
+    updates.ts         release notes and feature notes
+    ...                small shared helpers (format, fetch, rate limit, auth guard)
+  styles/              theme tokens and component styles
+  types/database.ts    Postgres schema types
+supabase/
+  schema.sql           the whole database, for a brand new project only
+  migrations/          every change run on the live database, in order
+  README.md            list of migrations and how to add one
 ```
 
 ## Scripts

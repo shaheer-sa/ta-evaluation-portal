@@ -24,7 +24,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { ResetPasswordButton } from "@/components/reset-password-button";
+import { ResetPasswordButton } from "@/components/roster/reset-password-button";
 import type { Database } from "@/types/database";
 
 interface SyncStudentResult {

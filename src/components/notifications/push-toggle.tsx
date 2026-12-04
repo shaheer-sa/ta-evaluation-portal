@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { BellRing, BellOff } from "lucide-react";
-import { pushSupport, syncPush, turnOffPush, turnOnPush, type PushSupport } from "@/lib/push-client";
+import { pushSupport, syncPush, turnOffPush, turnOnPush, type PushSupport } from "@/lib/notifications/push-client";
 
 type State = "loading" | "on" | "off" | "denied";
 

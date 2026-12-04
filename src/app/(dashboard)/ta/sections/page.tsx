@@ -1,7 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { createSection, linkCourseToSection, updateSection, deleteSection, unlinkCourseFromSection } from "./actions";
-import { EntityActions } from "@/components/entity-actions";
-import { ClientForm } from "@/components/client-form";
+import { EntityActions } from "@/components/forms/entity-actions";
+import { ClientForm } from "@/components/forms/client-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";

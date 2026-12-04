@@ -8,7 +8,7 @@ import { fetchJson } from "@/lib/fetch-json";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { ImageViewer } from "@/components/image-viewer";
+import { ImageViewer } from "@/components/issues/image-viewer";
 
 export type IssueReport = {
   id: string;

@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation";
 import { Bug, Camera, CheckCircle2, ImagePlus, Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 import { fetchJson } from "@/lib/fetch-json";
-import { CaptureOverlay, type CaptureRect } from "@/components/capture-overlay";
+import { CaptureOverlay, type CaptureRect } from "@/components/issues/capture-overlay";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {

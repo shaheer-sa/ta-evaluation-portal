@@ -8,8 +8,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { KIND_LABELS, type Release, type UpdateKind } from "@/lib/updates";
 import { useUpdates } from "./updates-provider";
-import { MarksEmailToggle } from "./marks-email-toggle";
-import { PushToggle } from "@/components/push-toggle";
+import { MarksEmailToggle } from "@/components/notifications/marks-email-toggle";
+import { PushToggle } from "@/components/notifications/push-toggle";
 
 const KIND_STYLES: Record<UpdateKind, string> = {
   new: "bg-primary text-primary-foreground",

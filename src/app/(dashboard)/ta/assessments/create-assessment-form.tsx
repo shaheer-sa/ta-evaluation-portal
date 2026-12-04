@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createAssessment } from "./actions";
 import { formatWeight } from "@/lib/format";
-import { autoWeight, categoryBestOf, categoryTotal } from "@/lib/category-weight";
+import { autoWeight, categoryBestOf, categoryTotal } from "@/lib/grading/category-weight";
 
 const ALL_ASSESSMENT_TYPES = [
   { value: "assignment", label: "Assignment", requirement: "enable_assignments" },

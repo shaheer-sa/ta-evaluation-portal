@@ -6,20 +6,20 @@ import { LogOut, Menu, X, GraduationCap } from "lucide-react";
 import { toast } from "sonner";
 import { usePathname } from "next/navigation";
 import { useState, useEffect, useRef } from "react";
-import { NotificationsBell } from "@/components/notifications-bell";
-import { ThemeToggle } from "@/components/theme-toggle";
-import { ReportIssueButton } from "@/components/report-issue";
+import { NotificationsBell } from "@/components/notifications/notifications-bell";
+import { ThemeToggle } from "@/components/theme/theme-toggle";
+import { ReportIssueButton } from "@/components/issues/report-issue";
 import { UpdatesProvider } from "@/components/updates/updates-provider";
 import { FeatureNote } from "@/components/updates/feature-note";
 import { WhatsNewPopup } from "@/components/updates/whats-new-popup";
-import { InstallButton } from "@/components/install-button";
+import { InstallButton } from "@/components/install/install-button";
 import { CURRENT_VERSION } from "@/lib/updates";
 import LineSidebar from "@/components/react-bits/LineSidebar";
 import ClickSpark from "@/components/react-bits/ClickSpark";
-import RouteProgress from "@/components/shell/RouteProgress";
+import RouteProgress from "@/components/shell/route-progress";
 
 import { TA_NAV, STUDENT_NAV } from "@/components/shell/nav-config";
-import { pausePushForLogout, pushSupport, syncPush } from "@/lib/push-client";
+import { pausePushForLogout, pushSupport, syncPush } from "@/lib/notifications/push-client";
 
 // "Report an issue" for students is hidden unless NEXT_PUBLIC_ISSUE_REPORTS=on
 // is set in Vercel (then redeploy). lets it be switched off without code changes.

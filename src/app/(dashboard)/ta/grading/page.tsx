@@ -1,7 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import GradingClient from "./grading-client";
 import type { SectionCourseRow, AssessmentRow, StudentMark } from "./grading-client";
-import { sortAssessments } from "@/lib/assessment-order";
+import { sortAssessments } from "@/lib/grading/assessment-order";
 import type { Database } from "@/types/database";
 
 type EnrollmentRow = Pick<Database["public"]["Tables"]["enrollments"]["Row"], "id"> & {
