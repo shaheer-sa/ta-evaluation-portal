@@ -28,7 +28,8 @@ export default async function StudentQueriesPage({ searchParams }: PageProps) {
       status,
       created_at,
       assessments:assessment_id ( title ),
-      enrollments ( sections ( name ) )
+      enrollments ( sections ( name ) ),
+      query_attachments ( id )
     `)
       .eq("student_id", user.id)
       .order("created_at", { ascending: false }),

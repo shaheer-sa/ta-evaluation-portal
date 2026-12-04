@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useState } from "react";
+import { usePageState } from "@/lib/hooks/use-page-state";
 import { Card, CardContent } from "@/components/ui/card";
 import type { AssessmentPerformance, MarkEntry } from "./performance-table";
 import { focusStudent } from "./focus-student";
@@ -13,13 +14,19 @@ export function AssessmentStats({
   assessments,
   marks,
   names,
+  scId,
 }: {
   assessments: AssessmentPerformance[];
   marks: MarkEntry[];
   // roll number -> student name
   names: Record<string, string>;
+  scId: string;
 }) {
-  const [open, setOpen] = useState<Pick>(null);
+  const [open, setOpen] = usePageState<Pick>(
+    `analytics:${scId}:stats-open`,
+    null,
+    (v): v is Pick => v === null || (typeof v === "object" && typeof (v as { id?: unknown }).id === "string" && ["max", "min", "avg"].includes((v as { kind?: string }).kind ?? ""))
+  );
   // picks which of the equally-average students is shown; random per visit
   // (set after the page loads so the server and browser render the same first)
   const [seed, setSeed] = useState(0);

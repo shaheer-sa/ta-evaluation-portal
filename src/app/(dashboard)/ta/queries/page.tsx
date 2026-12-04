@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { toast } from "sonner";
-import { Loader2, MessageSquare, PencilLine } from "lucide-react";
+import { Loader2, MessageSquare, Paperclip, PencilLine } from "lucide-react";
 import Link from "next/link";
 import { fetchJson } from "@/lib/fetch-json";
 import { QueryThread } from "@/components/queries/query-thread";
@@ -54,6 +54,7 @@ type QueryItem = Pick<Database["public"]["Tables"]["queries"]["Row"], "id" | "ti
   profiles: Pick<Database["public"]["Tables"]["profiles"]["Row"], "full_name" | "roll_number"> | null;
   assessments: Pick<Database["public"]["Tables"]["assessments"]["Row"], "title" | "section_course_id"> | null;
   enrollments?: { sections: { name: string } | null } | null;
+  query_attachments?: { id: string }[] | null;
 };
 
 function TAQueriesContent() {
@@ -238,6 +239,13 @@ function TAQueriesContent() {
                     >
                       <MessageSquare className="mr-1 h-3.5 w-3.5" />
                       Thread
+                      {(q.query_attachments?.length ?? 0) > 0 && (
+                        <span className="ml-2 inline-flex items-center gap-0.5 text-muted-foreground">
+                          <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span className="sr-only">Files:</span>
+                          {q.query_attachments!.length}
+                        </span>
+                      )}
                     </Button>
                     {(q.status === "in_review" || q.status === "resolved") &&
                       q.assessment_id &&
@@ -314,7 +322,7 @@ function TAQueriesContent() {
                     </Button>
                   </div>
                 </div>
-                <QueryThread queryId={q.id} isOpen={expandedId === q.id} />
+                <QueryThread queryId={q.id} isOpen={expandedId === q.id} attachmentCount={q.query_attachments?.length ?? 0} />
               </CardContent>
             </Card>
           ))}

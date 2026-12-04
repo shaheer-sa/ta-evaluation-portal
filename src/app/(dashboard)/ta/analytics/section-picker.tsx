@@ -1,7 +1,7 @@
 "use client";
 
 import { useTransition } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { ChevronDown, Loader2 } from "lucide-react";
 
 export interface PickerOption {
@@ -11,14 +11,18 @@ export interface PickerOption {
   name: string;
 }
 
-export function SectionPicker({ options }: { options: PickerOption[] }) {
+// the class picked last, so Analytics opens it again later (see load-class.ts)
+const LAST_CLASS_COOKIE = "tams-analytics-sc";
+
+export function SectionPicker({ options, current }: { options: PickerOption[]; current: string }) {
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const current = searchParams.get("sc") || "";
 
   function onChange(e: React.ChangeEvent<HTMLSelectElement>) {
     const val = e.target.value;
+    document.cookie = val
+      ? `${LAST_CLASS_COOKIE}=${encodeURIComponent(val)}; path=/; max-age=${60 * 60 * 24 * 30}; samesite=lax`
+      : `${LAST_CLASS_COOKIE}=; path=/; max-age=0; samesite=lax`;
     startTransition(() => {
       router.push(val ? `/ta/analytics?sc=${val}` : "/ta/analytics");
     });

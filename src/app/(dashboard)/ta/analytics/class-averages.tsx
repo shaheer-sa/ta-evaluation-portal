@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
+import { usePageState } from "@/lib/hooks/use-page-state";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { formatWeight } from "@/lib/format";
@@ -50,14 +51,18 @@ export function ClassAverages({
   assessments,
   marks,
   bestOf,
+  scId,
 }: {
   students: RankedPerformance[];
   assessments: AssessmentPerformance[];
   marks: MarkEntry[];
   bestOf: BestOfSettings;
+  scId: string;
 }) {
-  const [selected, setSelected] = useState<Category>("overall");
-  const [applyBestOf, setApplyBestOf] = useState(true);
+  const [selected, setSelected] = usePageState<Category>(`analytics:${scId}:avg-category`, "overall", (v): v is Category =>
+    (CATEGORIES as readonly unknown[]).includes(v)
+  );
+  const [applyBestOf, setApplyBestOf] = usePageState(`analytics:${scId}:avg-best-of`, true);
 
   const marked = useMemo(() => assessments.filter((a) => a.graded > 0), [assessments]);
   const present = useMemo(

@@ -21,7 +21,8 @@ const nextConfig: NextConfig = {
           },
           {
             key: "Permissions-Policy",
-            value: "camera=(), microphone=(), geolocation=(), payment=()",
+            // camera: only this site, for taking a photo of a query attachment
+            value: "camera=(self), microphone=(), geolocation=(), payment=()",
           },
           {
             key: "Strict-Transport-Security",

@@ -6,6 +6,7 @@ import { Loader2, Send } from "lucide-react";
 import { fetchJson } from "@/lib/fetch-json";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { QueryAttachments } from "./query-attachments";
 
 import type { Database } from "@/types/database";
 
@@ -19,9 +20,11 @@ interface ReplyItem {
 interface QueryThreadProps {
   queryId: string;
   isOpen: boolean;
+  // files the student added (shown above the replies)
+  attachmentCount?: number;
 }
 
-export function QueryThread({ queryId, isOpen }: QueryThreadProps) {
+export function QueryThread({ queryId, isOpen, attachmentCount = 0 }: QueryThreadProps) {
   const [replies, setReplies] = useState<ReplyItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [newReply, setNewReply] = useState("");
@@ -72,6 +75,7 @@ export function QueryThread({ queryId, isOpen }: QueryThreadProps) {
 
   return (
     <div className="mt-4 border-t pt-4 space-y-3">
+      <QueryAttachments queryId={queryId} count={attachmentCount} />
       {isLoading ? (
         <div className="flex justify-center py-4">
           <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />

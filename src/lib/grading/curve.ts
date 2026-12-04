@@ -32,9 +32,9 @@ export type CurveSetup = {
   existing: CurveAssessment[]; // oldest first, weights as they are now
   bestOf: Record<string, number | null>; // per type, for planning (null = all count)
   allowed: Set<string>; // ticked: these can get extra marks
-  // a new assessment added for the plan (null = none)
-  extra?: { id: string; title: string; type: string; total: number; weight: number } | null;
-  // weights of the existing ones once `extra` is added (classes that share a total re-split it)
+  // new assessments added for the plan (empty = none)
+  extras?: { id: string; title: string; type: string; total: number; weight: number }[];
+  // weights of the existing ones once `extras` are added (classes that share a total re-split it)
   weightAfter?: (a: CurveAssessment) => number;
 };
 
@@ -42,9 +42,9 @@ export type SkipReason = "absent";
 
 export type PlanItem = {
   id: string;
-  isNew: boolean; // the planning assessment
-  original: number | null; // null for the new one
-  base: number; // where extra marks start from (the new one: enough that the total doesn't drop)
+  isNew: boolean; // a planning assessment
+  original: number | null; // null for a new one
+  base: number; // where extra marks start from (new ones: enough that the total doesn't drop)
   suggested: number;
   cap: number; // highest mark the rules allow
   capReason: "max" | "top" | "below" | "raise";
@@ -56,7 +56,7 @@ export type StudentPlan = {
   current: number; // absolutes now
   planned: number; // absolutes the plan aims for
   below: boolean; // below the class average now
-  extraBase: number | null; // the new assessment's starting mark (enough that the total doesn't drop)
+  extraBase: Map<string, number>; // each new assessment's starting mark (together enough that the total doesn't drop)
   items: PlanItem[]; // can get extra marks
   skipped: { id: string; reason: SkipReason }[]; // ticked but can't (shown greyed)
 };
@@ -179,12 +179,10 @@ export function buildPlan(
   const step = opts.step;
   const buffer = Math.max(0, opts.buffer ?? 0);
   const fixed = opts.fixedBonus !== null && opts.fixedBonus !== undefined;
-  const extra = setup.extra ?? null;
-  const extraA: CurveAssessment | null = extra
-    ? { id: extra.id, title: extra.title, type: extra.type, total: extra.total, weight: extra.weight }
-    : null;
-  const after = [...setup.existing, ...(extraA ? [extraA] : [])];
-  const wAfter = (a: CurveAssessment) => (a.id === extraA?.id ? extraA.weight : setup.weightAfter ? setup.weightAfter(a) : a.weight);
+  const extras: CurveAssessment[] = (setup.extras ?? []).map((e) => ({ id: e.id, title: e.title, type: e.type, total: e.total, weight: e.weight }));
+  const isNew = (id: string) => extras.some((e) => e.id === id);
+  const after = [...setup.existing, ...extras];
+  const wAfter = (a: CurveAssessment) => (isNew(a.id) ? a.weight : setup.weightAfter ? setup.weightAfter(a) : a.weight);
   const itemOf = new Map(after.map((a) => [a.id, { id: a.id, total: a.total, weight: wAfter(a) }]));
   const n = students.length;
 
@@ -199,7 +197,7 @@ export function buildPlan(
       after.map((a, i) => ({
         a,
         weight: wAfter(a),
-        score: values.has(a.id) ? (values.get(a.id) as number) : a.id === extraA?.id ? null : orig(roll, a.id),
+        score: values.has(a.id) ? (values.get(a.id) as number) : isNew(a.id) ? null : orig(roll, a.id),
         order: i,
       })),
       setup.bestOf
@@ -230,22 +228,22 @@ export function buildPlan(
         const v = orig(s.roll, a.id);
         if (v !== null) base.set(a.id, v);
       }
-      // the new assessment: at least enough that adding it never lowers the total
-      let keep = 0;
-      if (extraA) {
-        const T = extraA.total;
-        const at = (v: number) => totalAfter(s.roll, new Map([[extraA.id, v]]));
+      // the new assessments: all at the same share of their total, at least enough
+      // that adding them never lowers the total (rounded up, so it never drops)
+      if (extras.length > 0) {
+        const at = (f: number) => totalAfter(s.roll, new Map(extras.map((e) => [e.id, f * e.total])));
+        let f = 0;
         if (at(0) < cur - 1e-9) {
           let lo = 0;
-          let hi = T;
+          let hi = 1;
           for (let i = 0; i < 40; i++) {
             const mid = (lo + hi) / 2;
             if (at(mid) < cur - 1e-9) lo = mid;
             else hi = mid;
           }
-          keep = Math.min(T, Math.ceil(hi / step - 1e-9) * step);
+          f = hi;
         }
-        base.set(extraA.id, clean(keep));
+        for (const e of extras) base.set(e.id, clean(Math.min(e.total, Math.ceil((f * e.total) / step - 1e-9) * step)));
       }
 
       // which ticked assessments can get extra marks (absent / no mark can't)
@@ -253,8 +251,8 @@ export function buildPlan(
       const skipped: { id: string; reason: SkipReason }[] = [];
       for (const a of after) {
         if (!setup.allowed.has(a.id)) continue;
-        if (a.id === extraA?.id) {
-          items.push(a); // the new one can always get marks (it may start to count)
+        if (isNew(a.id)) {
+          items.push(a); // a new one can always get marks (it may start to count)
           continue;
         }
         // a quiz dropped by best-of can still get marks: raised enough, it starts to count
@@ -269,7 +267,7 @@ export function buildPlan(
         const b = base.get(a.id) ?? 0;
         let cap: number;
         let reason: PlanItem["capReason"];
-        if (a.id === extraA?.id) {
+        if (isNew(a.id)) {
           cap = below ? Math.min(a.total - buffer, a.total - step) : a.total;
           reason = below ? "below" : "max";
         } else {
@@ -286,7 +284,7 @@ export function buildPlan(
           }
         }
         // no big jumps: an existing mark can gain at most maxRaisePct% of the total
-        if (a.id !== extraA?.id && opts.maxRaisePct) {
+        if (!isNew(a.id) && opts.maxRaisePct) {
           const most = b + (opts.maxRaisePct / 100) * a.total;
           if (most < cap - 1e-9) {
             cap = most;
@@ -350,14 +348,28 @@ export function buildPlan(
         const planned = newTotal(r, p);
         return { r, planned, values: fit(r, planned) };
       });
+      // with best-of, raising a lighter assessment past a heavier one's percentage makes the
+      // lighter one count instead, which can LOWER the total. Never allow that: such a
+      // student keeps their marks as they are (rare: only when weights differ)
+      const noDrop = () => {
+        let changed = false;
+        for (const g of results) {
+          if (totalAfter(g.r.roll, g.values) < g.r.baseTotal - 1e-9) {
+            g.values = new Map(g.r.base);
+            changed = true;
+          }
+        }
+        return changed;
+      };
+      noDrop();
       // final checks, repeated until nothing moves (each only lowers marks):
       // nobody passes the top scorer's mark, and (fair) nobody passes someone who was ahead
       for (let pass = 0; pass < 6; pass++) {
-        let changed = false;
+        let changed = noDrop();
         const topNew = new Map<string, number>();
         for (const g of results)
           for (const a of g.r.items)
-            if (g.r.reasons.get(a.id) === "max" && a.id !== extraA?.id)
+            if (g.r.reasons.get(a.id) === "max" && !isNew(a.id))
               topNew.set(a.id, Math.max(topNew.get(a.id) ?? top.get(a.id) ?? 0, g.values.get(a.id) ?? 0));
         for (const g of results)
           for (const a of g.r.items) {
@@ -387,6 +399,7 @@ export function buildPlan(
         }
         if (!changed) break;
       }
+      noDrop();
       for (const g of results) g.planned = Math.min(g.planned, Math.max(totalAfter(g.r.roll, g.values), g.r.baseTotal));
       const avg = n ? results.reduce((s, g) => s + totalAfter(g.r.roll, g.values), 0) / n : 0;
       return { results, avg, ok };
@@ -432,7 +445,7 @@ export function buildPlan(
     const next = new Map(top);
     for (const g of out.results)
       for (const a of g.r.items)
-        if (g.r.reasons.get(a.id) === "max" && a.id !== extraA?.id) {
+        if (g.r.reasons.get(a.id) === "max" && !isNew(a.id)) {
           const v = g.values.get(a.id) ?? 0;
           if (v > (next.get(a.id) ?? 0) + 1e-9) next.set(a.id, v);
         }
@@ -459,12 +472,12 @@ export function buildPlan(
       current: r.current,
       planned,
       below: r.below,
-      extraBase: extraA ? (r.base.get(extraA.id) ?? 0) : null,
+      extraBase: new Map(extras.map((e) => [e.id, r.base.get(e.id) ?? 0])),
       skipped: r.skipped,
       items: r.items.map((a) => ({
         id: a.id,
-        isNew: a.id === extraA?.id,
-        original: a.id === extraA?.id ? null : (r.base.get(a.id) ?? null),
+        isNew: isNew(a.id),
+        original: isNew(a.id) ? null : (r.base.get(a.id) ?? null),
         base: r.base.get(a.id) ?? 0,
         suggested: values.get(a.id) ?? r.base.get(a.id) ?? 0,
         cap: r.caps.get(a.id) ?? a.total,

@@ -11,6 +11,16 @@ import { notifyMarksUpdated } from "@/lib/notifications/marks-notify";
 // password tries for this action: 5 per 10 minutes per TA (when rate limiting is set up)
 const passwordLimit = createRateLimiter({ tokens: 5, window: "10 m" });
 
+const MAX_NEW = 10;
+
+// what the plan was based on, to catch changes made since
+const snapshotSchema = z.object({
+  assessmentIds: z.array(z.string().uuid()).max(500),
+  marks: z
+    .array(z.object({ roll: z.string().min(1).max(40), assessmentId: z.string().uuid(), score: z.number().finite() }))
+    .max(50000),
+});
+
 const schema = z
   .object({
     scId: z.string().uuid(),
@@ -26,29 +36,42 @@ const schema = z
         })
       )
       .max(5000, "That's too many marks for one update."),
-    // a new assessment from the plan, with a mark for each student
+    // new assessments from the plan (all of one type), each with a mark for every student
+    newAssessments: z
+      .object({
+        type: z.enum(["quiz", "assignment", "cp"]),
+        items: z
+          .array(
+            z.object({
+              title: z.string().trim().min(1, "Give the new assessment a title.").max(100, "The title must be 100 characters or fewer."),
+              maxMarks: z.number().finite().gt(0).max(1000),
+              weight: z.number().finite().min(0).max(100),
+              marks: z
+                .array(z.object({ roll: z.string().min(1).max(40), score: z.number().finite().min(0) }))
+                .min(1)
+                .max(2000),
+            })
+          )
+          .min(1)
+          .max(MAX_NEW, `You can add up to ${MAX_NEW} new assessments at once.`),
+        snapshot: snapshotSchema,
+      })
+      .nullable()
+      .optional(),
+    // older pages send one new assessment like this: still accepted, so nothing is lost
     newAssessment: z
       .object({
         type: z.enum(["quiz", "assignment", "cp"]),
-        title: z.string().trim().min(1, "Give the new assessment a title.").max(100, "The title must be 100 characters or fewer."),
+        title: z.string().trim().min(1).max(100),
         maxMarks: z.number().finite().gt(0).max(1000),
         weight: z.number().finite().min(0).max(100),
-        marks: z
-          .array(z.object({ roll: z.string().min(1).max(40), score: z.number().finite().min(0) }))
-          .min(1)
-          .max(2000),
-        // what the plan was based on, to catch changes made since
-        snapshot: z.object({
-          assessmentIds: z.array(z.string().uuid()).max(500),
-          marks: z
-            .array(z.object({ roll: z.string().min(1).max(40), assessmentId: z.string().uuid(), score: z.number().finite() }))
-            .max(50000),
-        }),
+        marks: z.array(z.object({ roll: z.string().min(1).max(40), score: z.number().finite().min(0) })).min(1).max(2000),
+        snapshot: snapshotSchema,
       })
       .nullable()
       .optional(),
   })
-  .refine((d) => d.changes.length > 0 || !!d.newAssessment, { message: "There are no marks to update." });
+  .refine((d) => d.changes.length > 0 || !!d.newAssessments || !!d.newAssessment, { message: "There are no marks to update." });
 
 // mid and final are never changed from here (they're hidden from TAs in Analytics)
 const ALLOWED_TYPES = new Set(["assignment", "quiz", "cp", "project"]);
@@ -76,7 +99,13 @@ export async function POST(request: Request) {
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid request." }, { status: 400 });
     }
-    const { scId, password, changes, newAssessment } = parsed.data;
+    const { scId, password, changes } = parsed.data;
+    const legacy = parsed.data.newAssessment;
+    const newSet = parsed.data.newAssessments
+      ? parsed.data.newAssessments
+      : legacy
+        ? { type: legacy.type, snapshot: legacy.snapshot, items: [{ title: legacy.title, maxMarks: legacy.maxMarks, weight: legacy.weight, marks: legacy.marks }] }
+        : null;
 
     if (passwordLimit) {
       const { success } = await passwordLimit.limit(`curve-password:${user.id}`);
@@ -141,12 +170,18 @@ export async function POST(request: Request) {
       rows.push({ enrollment_id: enrollmentId, assessment_id: c.assessmentId, score: Math.round(c.to * 10000) / 10000, from: c.from });
     }
 
-    // the new assessment: title free, and the same assessments/marks of its type as when planned
-    const newRows: { enrollment_id: string; score: number }[] = [];
-    if (newAssessment) {
-      const { type, title, maxMarks, snapshot } = newAssessment;
-      if ((assessments || []).some((a) => a.title.trim().toLowerCase() === title.trim().toLowerCase())) {
-        return NextResponse.json({ error: `This class already has an assessment called "${title}". Pick another title.` }, { status: 409 });
+    // new assessments: titles free (and different from each other), and the same
+    // assessments/marks of their type as when planned
+    const newRows: { item: number; enrollment_id: string; score: number }[] = [];
+    if (newSet) {
+      const { type, snapshot } = newSet;
+      const taken = new Set((assessments || []).map((a) => a.title.trim().toLowerCase()));
+      for (const it of newSet.items) {
+        const t = it.title.trim().toLowerCase();
+        if (taken.has(t)) {
+          return NextResponse.json({ error: `This class already has an assessment called "${it.title.trim()}". Pick another title.` }, { status: 409 });
+        }
+        taken.add(t); // two new ones can't share a title either
       }
       const nowIds = (assessments || []).filter((a) => a.type === type).map((a) => a.id).sort();
       const thenIds = [...snapshot.assessmentIds].sort();
@@ -172,14 +207,16 @@ export async function POST(request: Request) {
       if (current.size !== then.size || [...current].some(([k, v]) => !then.has(k) || !same(then.get(k) as number, v))) {
         return stale("Some marks changed since you made this plan (by a save, a sync or another tab). Nothing was saved. Reload the page and plan again.");
       }
-      const seenNew = new Set<string>();
-      for (const m of newAssessment.marks) {
-        const e = enrollmentByRoll.get(m.roll.toLowerCase());
-        if (!e) return stale(`${m.roll} is no longer an active student in this class. Reload the page.`);
-        if (m.score > maxMarks + 1e-9) return NextResponse.json({ error: `A mark is above the maximum of ${maxMarks}.` }, { status: 400 });
-        if (seenNew.has(e)) continue;
-        seenNew.add(e);
-        newRows.push({ enrollment_id: e, score: Math.round(m.score * 10000) / 10000 });
+      for (const [item, it] of newSet.items.entries()) {
+        const seenNew = new Set<string>();
+        for (const m of it.marks) {
+          const e = enrollmentByRoll.get(m.roll.toLowerCase());
+          if (!e) return stale(`${m.roll} is no longer an active student in this class. Reload the page.`);
+          if (m.score > it.maxMarks + 1e-9) return NextResponse.json({ error: `A mark is above the maximum of ${it.maxMarks}.` }, { status: 400 });
+          if (seenNew.has(e)) continue;
+          seenNew.add(e);
+          newRows.push({ item, enrollment_id: e, score: Math.round(m.score * 10000) / 10000 });
+        }
       }
     }
 
@@ -199,50 +236,54 @@ export async function POST(request: Request) {
       }
     }
 
-    // ── 4) create the new assessment (classes that share a total weight re-split it automatically)
-    let createdId: string | null = null;
-    if (newAssessment) {
+    // ── 4) create the new assessments in one insert (classes that share a total weight re-split it automatically)
+    const createdIds: string[] = [];
+    if (newSet) {
       const { data: created, error: createError } = await supabase
         .from("assessments")
-        .insert({
-          section_course_id: scId,
-          type: newAssessment.type,
-          title: newAssessment.title.trim(),
-          max_marks: newAssessment.maxMarks,
-          weight: newAssessment.weight,
-        })
-        .select("id")
-        .single();
-      if (createError || !created) {
-        console.error("curve: create assessment failed:", createError?.code, createError?.message);
+        .insert(
+          newSet.items.map((it) => ({
+            section_course_id: scId,
+            type: newSet.type,
+            title: it.title.trim(),
+            max_marks: it.maxMarks,
+            weight: it.weight,
+          }))
+        )
+        .select("id, title");
+      if (createError || !created || created.length !== newSet.items.length) {
+        console.error("curve: create assessments failed:", createError?.code, createError?.message);
+        if (created?.length) await supabase.from("assessments").delete().in("id", created.map((c) => c.id));
         const duplicate = createError?.code === "23505";
         return NextResponse.json(
           {
             error: duplicate
-              ? `This class already has an assessment called "${newAssessment.title}".`
-              : `Couldn't create the assessment (code ${createError?.code}). Nothing was saved.`,
+              ? "One of the new assessment titles is already used in this class. Pick another title."
+              : `Couldn't create the new assessments (code ${createError?.code ?? "unknown"}). Nothing was saved.`,
           },
           { status: duplicate ? 409 : 500 }
         );
       }
-      createdId = created.id;
+      // match by title (the order a database returns rows in isn't guaranteed)
+      const idByTitle = new Map(created.map((c) => [c.title.trim().toLowerCase(), c.id]));
+      for (const it of newSet.items) createdIds.push(idByTitle.get(it.title.trim().toLowerCase()) as string);
     }
 
     // ── 5) one upsert for everything: all marks are saved, or none are
     const all = [
       ...rows.map((r) => ({ enrollment_id: r.enrollment_id, assessment_id: r.assessment_id, score: r.score, updated_by: user.id })),
-      ...newRows.map((r) => ({ enrollment_id: r.enrollment_id, assessment_id: createdId as string, score: r.score, updated_by: user.id })),
+      ...newRows.map((r) => ({ enrollment_id: r.enrollment_id, assessment_id: createdIds[r.item], score: r.score, updated_by: user.id })),
     ];
     const { error: upsertError } = await supabase.from("marks").upsert(all, { onConflict: "enrollment_id,assessment_id" });
     if (upsertError) {
-      if (createdId) await supabase.from("assessments").delete().eq("id", createdId); // don't leave it half done
+      if (createdIds.length) await supabase.from("assessments").delete().in("id", createdIds); // don't leave it half done
       console.error("curve upsert failed:", upsertError.code, upsertError.message);
       return NextResponse.json({ error: `Couldn't save the marks (code ${upsertError.code}). Nothing was changed.` }, { status: 500 });
     }
 
     const notify = [
       ...rows.filter((r) => !same(r.from, r.score)).map((r) => ({ enrollmentId: r.enrollment_id, assessmentId: r.assessment_id })),
-      ...newRows.map((r) => ({ enrollmentId: r.enrollment_id, assessmentId: createdId as string })),
+      ...newRows.map((r) => ({ enrollmentId: r.enrollment_id, assessmentId: createdIds[r.item] })),
     ];
     if (notify.length > 0) {
       after(() => notifyMarksUpdated(createAdminClient(), notify).catch((err) => console.error("marks notice failed:", err)));
@@ -250,7 +291,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       success: true,
-      created: !!createdId,
+      created: createdIds.length,
       updated: rows.length,
       newMarks: newRows.length,
       students: new Set([...rows, ...newRows].map((r) => r.enrollment_id)).size,

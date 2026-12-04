@@ -1,8 +1,8 @@
 -- ============================================================================
 -- TAMS database schema
 --
--- Matches the live production database after migrations 01-12
--- (everything in supabase/migrations, last one 2026-11-22).
+-- Matches the live production database after migrations 01-13
+-- (everything in supabase/migrations, last one 2026-12-04).
 --
 -- Sections, in order: tables, indexes, functions, function access, triggers,
 -- row level security, table access for the api, storage.
@@ -208,14 +208,21 @@ create table public.announcements (
   constraint announcements_section_course_id_fkey FOREIGN KEY (section_course_id) REFERENCES section_courses(id) ON DELETE CASCADE
 );
 
+-- photos / PDFs on a query; file_url is the file's path in the private
+-- "query-attachments" bucket (migration 13)
 create table public.query_attachments (
   id uuid not null default gen_random_uuid(),
   file_name text,
   file_url text not null,
   query_id uuid not null,
+  mime_type text,
+  size_bytes integer,
   created_at timestamptz not null default now(),
   constraint query_attachments_pkey PRIMARY KEY (id),
-  constraint query_attachments_query_id_fkey FOREIGN KEY (query_id) REFERENCES queries(id) ON DELETE CASCADE
+  constraint query_attachments_query_id_fkey FOREIGN KEY (query_id) REFERENCES queries(id) ON DELETE CASCADE,
+  constraint query_attachments_mime_type_check check (mime_type is null or mime_type in ('image/jpeg', 'image/png', 'image/webp', 'application/pdf')),
+  constraint query_attachments_size_check check (size_bytes is null or (size_bytes > 0 and size_bytes <= 4194304)),
+  constraint query_attachments_file_name_check check (file_name is null or char_length(file_name) <= 120)
 );
 
 -- students report problems with the site; up to 3 screenshots each, kept in
@@ -296,6 +303,7 @@ CREATE INDEX idx_issue_reports_created ON public.issue_reports USING btree (crea
 CREATE INDEX idx_issue_reports_reporter ON public.issue_reports USING btree (reporter_id);
 CREATE INDEX idx_notifications_digest ON public.notifications USING btree (type, emailed_at) WHERE emailed_at IS NULL;
 CREATE INDEX idx_push_subscriptions_user ON public.push_subscriptions USING btree (user_id);
+CREATE INDEX idx_query_attachments_query ON public.query_attachments USING btree (query_id);
 
 -- ── Functions ───────────────────────────────────────────────────────────────
 
@@ -1123,11 +1131,16 @@ grant select, delete on table public.push_subscriptions to authenticated;
 grant all on table public.push_subscriptions to service_role;
 revoke all on table public.push_subscriptions from anon;
 
--- ── Storage (migration 09) ──────────────────────────────────────────────────
--- issue report screenshots: private bucket, 2 MB per image, images only.
--- only the server (service role) reads/writes it; the ta sees them through
--- short-lived signed links.
+-- ── Storage (migrations 09, 13) ──────────────────────────────────────────────
+-- private buckets: only the server (service role) reads/writes them; people
+-- see files through short-lived signed links.
 
+-- issue report screenshots: 2 MB per image, images only
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('issue-screenshots', 'issue-screenshots', false, 2097152, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do nothing;
+
+-- query attachments: 4 MB per file, photos and PDFs
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('query-attachments', 'query-attachments', false, 4194304, array['image/jpeg', 'image/png', 'image/webp', 'application/pdf'])
 on conflict (id) do nothing;

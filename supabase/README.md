@@ -27,3 +27,4 @@
 | 10 | `20261122_10_seen_updates_and_report_access.sql` | Remembers which updates each user has seen; fixes issue report access |
 | 11 | `20261122_11_daily_marks_email.sql` | Daily "new marks" email support |
 | 12 | `20261122_12_push_notifications.sql` | Phone and laptop push notifications |
+| 13 | `20261204_13_query_attachments.sql` | Students can add photos or PDFs to a query |

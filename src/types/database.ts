@@ -485,6 +485,44 @@ export interface Database {
           }
         ]
       }
+      query_attachments: {
+        Row: {
+          id: string
+          query_id: string
+          file_name: string | null
+          file_url: string
+          mime_type: string | null
+          size_bytes: number | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          query_id: string
+          file_name?: string | null
+          file_url: string
+          mime_type?: string | null
+          size_bytes?: number | null
+          created_at?: string
+        }
+        Update: {
+          id?: string
+          query_id?: string
+          file_name?: string | null
+          file_url?: string
+          mime_type?: string | null
+          size_bytes?: number | null
+          created_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "query_attachments_query_id_fkey"
+            columns: ["query_id"]
+            isOneToOne: false
+            referencedRelation: "queries"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       replies: {
         Row: {
           sender_id: string

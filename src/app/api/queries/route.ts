@@ -11,6 +11,15 @@ import { formatStatus } from "@/lib/format";
 import { startPush } from "@/lib/notifications/push";
 
 import { createRateLimiter } from "@/lib/rate-limit";
+import {
+  ATTACHMENT_BUCKET,
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  attachmentKind,
+  pdfLooksActive,
+  safeFileName,
+  type AttachmentKind,
+} from "@/lib/attachments";
 
 const studentQueryRateLimit = createRateLimiter({ tokens: 5, window: "10 m" });
 
@@ -64,7 +73,8 @@ export async function GET(request: Request) {
         updated_at,
         profiles:student_id ( full_name, roll_number ),
         assessments:assessment_id ( title, section_course_id ),
-        enrollments ( sections ( name ) )
+        enrollments ( sections ( name ) ),
+        query_attachments ( id )
     `;
 
     if (profile?.role === "ta") {
@@ -152,7 +162,39 @@ export async function POST(request: Request) {
       .eq("id", user.id)
       .single();
 
-    const body = await request.json();
+    // a student's new query comes as a form (so files can come along); everything else as JSON
+    const isForm = (request.headers.get("content-type") || "").includes("multipart/form-data");
+    let files: File[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let body: any;
+    if (isForm) {
+      if (Number(request.headers.get("content-length") || 0) > MAX_ATTACHMENT_BYTES + 256 * 1024) {
+        return NextResponse.json({ error: "The files are too large. Together they must be under 4 MB." }, { status: 413 });
+      }
+      let form: FormData;
+      try {
+        form = await request.formData();
+      } catch {
+        return NextResponse.json({ error: "Couldn't read your query. Please try again." }, { status: 400 });
+      }
+      const field = (k: string) => {
+        const v = form.get(k);
+        return typeof v === "string" ? v : undefined;
+      };
+      body = {
+        enrollmentId: field("enrollmentId"),
+        assessmentId: field("assessmentId") || null,
+        title: field("title"),
+        description: field("description"),
+        priority: field("priority") || undefined,
+      };
+      files = form
+        .getAll("attachments")
+        .filter((f): f is File => typeof f === "object" && f !== null && "arrayBuffer" in f && f.size > 0);
+    } else {
+      body = await request.json().catch(() => null);
+      if (!body || typeof body !== "object") return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    }
 
     // TA updating status
     if (body.action === "updateStatus" && profile?.role === "ta") {
@@ -256,6 +298,26 @@ export async function POST(request: Request) {
       }
       const { enrollmentId, assessmentId, title, description, priority } = parsed.data;
 
+      // attachments: a few photos or PDFs, checked by what they really are
+      if (files.length > MAX_ATTACHMENTS) {
+        return NextResponse.json({ error: `You can attach up to ${MAX_ATTACHMENTS} files.` }, { status: 400 });
+      }
+      if (files.reduce((s, f) => s + f.size, 0) > MAX_ATTACHMENT_BYTES) {
+        return NextResponse.json({ error: "The files are too large. Together they must be under 4 MB." }, { status: 413 });
+      }
+      const uploads: { content: Buffer; kind: AttachmentKind; name: string }[] = [];
+      for (const f of files) {
+        const content = Buffer.from(await f.arrayBuffer());
+        const kind = attachmentKind(content);
+        if (!kind) {
+          return NextResponse.json({ error: `"${safeFileName(f.name, "")}" isn't a photo or PDF. Only JPG, PNG, WebP and PDF files can be attached.` }, { status: 400 });
+        }
+        if (kind.type === "application/pdf" && pdfLooksActive(content)) {
+          return NextResponse.json({ error: "That PDF has scripts or files inside it, so it can't be attached. Save it again as a plain PDF, or attach a photo instead." }, { status: 400 });
+        }
+        uploads.push({ content, kind, name: safeFileName(f.name, kind.ext) });
+      }
+
       // Confirm the enrollment belongs to the student filing the query.
       // Without this the enrollment ID is simply whatever the browser sent,
       // so a student could file a dispute against a classmate's enrollment
@@ -286,6 +348,49 @@ export async function POST(request: Request) {
 
       if (error) throw error;
 
+      // files go in a private bucket under the student's own folder; if any step
+      // fails, everything is undone so the student can simply send it again
+      if (uploads.length > 0) {
+        const admin = createAdminClient();
+        const paths: string[] = [];
+        const undo = async () => {
+          if (paths.length) await admin.storage.from(ATTACHMENT_BUCKET).remove(paths).catch(() => {});
+          await admin.from("queries").delete().eq("id", data.id);
+        };
+        for (const [i, u] of uploads.entries()) {
+          const path = `${user.id}/${data.id}/${i + 1}.${u.kind.ext}`;
+          const { error: upErr } = await admin.storage
+            .from(ATTACHMENT_BUCKET)
+            .upload(path, u.content, { contentType: u.kind.type, upsert: false });
+          if (upErr) {
+            console.error("query attachment upload failed:", upErr.message);
+            await undo();
+            return NextResponse.json(
+              { error: "Couldn't upload your files, so the query wasn't sent. Please try again, or send it without files." },
+              { status: 500 }
+            );
+          }
+          paths.push(path);
+        }
+        const { error: rowErr } = await admin.from("query_attachments").insert(
+          uploads.map((u, i) => ({
+            query_id: data.id,
+            file_url: paths[i],
+            file_name: u.name,
+            mime_type: u.kind.type,
+            size_bytes: u.content.length,
+          }))
+        );
+        if (rowErr) {
+          console.error("query attachment rows failed:", rowErr.code, rowErr.message);
+          await undo();
+          return NextResponse.json(
+            { error: `Couldn't save your files (code ${rowErr.code}), so the query wasn't sent. Please try again, or send it without files.` },
+            { status: 500 }
+          );
+        }
+      }
+
       // Notify the TA — find TA users
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const { data: tas } = await (supabase as any).rpc("get_ta_contacts");
@@ -296,7 +401,7 @@ export async function POST(request: Request) {
           recipient_id: ta.id,
           type: "new_query",
           title: `New query: "${title}"`,
-          body: `A student raised a ${priority || "medium"} priority query.`,
+          body: `A student raised a ${priority || "medium"} priority query${uploads.length ? ` with ${uploads.length} attachment${uploads.length === 1 ? "" : "s"}` : ""}.`,
           related_id: data.id,
         }));
         await supabase.from("notifications").insert(notifications);
@@ -315,7 +420,7 @@ export async function POST(request: Request) {
                 studentName: "TA",
                 queryTitle: title,
                 kind: "new_query",
-                message: `Priority: ${priority || "medium"}\n\n${description}`,
+                message: `Priority: ${priority || "medium"}${uploads.length ? `\nAttachments: ${uploads.length} (open the query in TAMS to see them)` : ""}\n\n${description}`,
                 queryId: data.id,
                 recipientRole: "ta",
               }).catch((err) =>
@@ -386,7 +491,10 @@ export async function DELETE(request: Request) {
       await supabase.from("notifications").delete().eq("related_id", queryId);
     }
 
-    // then delete the query (replies are removed automatically)
+    // its files, removed from storage once the query is gone
+    const { data: files } = await createAdminClient().from("query_attachments").select("file_url").eq("query_id", queryId);
+
+    // then delete the query (replies and attachment rows are removed automatically)
     const { error: queryDeleteError } = await supabase
       .from("queries")
       .delete()
@@ -398,6 +506,11 @@ export async function DELETE(request: Request) {
         { error: "Couldn't delete the query. Please try again." },
         { status: 500 }
       );
+    }
+
+    const paths = (files || []).map((f) => f.file_url).filter((p) => p.endsWith(`/${queryId}/${p.split("/").pop()}`));
+    if (paths.length) {
+      await createAdminClient().storage.from(ATTACHMENT_BUCKET).remove(paths).catch((e) => console.error("attachment cleanup failed:", e));
     }
 
     return NextResponse.json({ success: true });

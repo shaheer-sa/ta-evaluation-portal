@@ -4,8 +4,9 @@ import { useState, useTransition, useEffect, useRef } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { fetchJson } from "@/lib/fetch-json";
-import { Loader2, Plus, MessageSquare } from "lucide-react";
+import { Loader2, Plus, MessageSquare, Paperclip } from "lucide-react";
 import { QueryThread } from "@/components/queries/query-thread";
+import { AttachmentPicker, type PickedFile } from "@/components/queries/attachment-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -30,6 +31,7 @@ const STATUS_COLORS: Record<string, string> = {
 export type QueryItem = Pick<Database["public"]["Tables"]["queries"]["Row"], "id" | "title" | "description" | "priority" | "status" | "created_at"> & {
   assessments: Pick<Database["public"]["Tables"]["assessments"]["Row"], "title"> | null;
   enrollments?: { sections: { name: string } | null } | null;
+  query_attachments?: { id: string }[] | null;
 };
 
 export type EnrollmentRow = Pick<Database["public"]["Tables"]["enrollments"]["Row"], "id" | "section_id" | "course_id"> & {
@@ -109,34 +111,48 @@ export default function StudentQueriesClient({
   const [formDescription, setFormDescription] = useState("");
   const [formPriority, setFormPriority] = useState("medium");
   const [selectedAssessment, setSelectedAssessment] = useState("");
+  const [attachments, setAttachments] = useState<PickedFile[]>([]);
+  const [preparing, setPreparing] = useState(false);
+  const submittingRef = useRef(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    // one query per press, even on a double click or a double Enter
+    if (submittingRef.current || preparing) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
-      await fetchJson("/api/queries", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          enrollmentId: selectedEnrollment,
-          assessmentId: selectedAssessment || null,
-          title: formTitle,
-          description: formDescription,
-          priority: formPriority,
-        }),
-      });
-      toast.success("Query submitted!");
+      // sent as a form so the files can come along
+      const form = new FormData();
+      form.set("enrollmentId", selectedEnrollment);
+      form.set("assessmentId", selectedAssessment || "");
+      form.set("title", formTitle);
+      form.set("description", formDescription);
+      form.set("priority", formPriority);
+      for (const a of attachments) form.append("attachments", a.file, a.file.name);
+      await fetchJson("/api/queries", { method: "POST", body: form });
+      toast.success(attachments.length ? `Query sent with ${attachments.length} file${attachments.length === 1 ? "" : "s"}.` : "Query sent.", { id: "query-submit" });
       setShowForm(false);
       setFormTitle("");
       setFormDescription("");
       setFormPriority("medium");
+      setAttachments([]);
       
       // Update the URL to clear the selected enrollment, closing out the form data state.
       router.push("/student/queries");
       router.refresh();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Couldn't submit your query. Please try again.");
+      // what was typed and picked stays, so it can be sent again
+      toast.error(
+        err instanceof TypeError
+          ? "Couldn't reach the server. Check your internet and try again. Nothing was sent."
+          : err instanceof Error
+            ? err.message
+            : "Couldn't submit your query. Please try again.",
+        { id: "query-submit" }
+      );
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   }
@@ -261,10 +277,15 @@ export default function StudentQueriesClient({
                 </select>
               </div>
 
-              <div className="flex gap-2">
-                <Button type="submit" disabled={isSubmitting}>
+              <div className="space-y-2">
+                <Label>Attachments</Label>
+                <AttachmentPicker files={attachments} onChange={setAttachments} onBusyChange={setPreparing} disabled={isSubmitting} />
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" disabled={isSubmitting || preparing}>
                   {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  Submit Query
+                  {isSubmitting ? (attachments.length ? "Uploading…" : "Sending…") : "Submit Query"}
                 </Button>
                 <Button
                   type="button"
@@ -331,9 +352,16 @@ export default function StudentQueriesClient({
                   >
                     <MessageSquare className="mr-1 h-3.5 w-3.5" />
                     Thread
+                    {(q.query_attachments?.length ?? 0) > 0 && (
+                      <span className="ml-2 inline-flex items-center gap-0.5 text-muted-foreground">
+                        <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span className="sr-only">Files:</span>
+                        {q.query_attachments!.length}
+                      </span>
+                    )}
                   </Button>
                 </div>
-                <QueryThread queryId={q.id} isOpen={expandedId === q.id} />
+                <QueryThread queryId={q.id} isOpen={expandedId === q.id} attachmentCount={q.query_attachments?.length ?? 0} />
               </CardContent>
             </Card>
           ))}

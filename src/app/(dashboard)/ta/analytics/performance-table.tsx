@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, Fragment, type ReactNode } from "react";
+import { usePageState, isText, isTextOrNull, oneOf } from "@/lib/hooks/use-page-state";
 import { FOCUS_STUDENT_EVENT } from "./focus-student";
 import Link from "next/link";
 import { ChevronDown, ChevronRight, FileText, Filter, Search, X } from "lucide-react";
@@ -97,8 +98,9 @@ export function PerformanceTable({
   // roll number from the link (?student=...): find that student on load
   initialStudent?: string;
 }) {
-  const [expandedRow, setExpandedRow] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
+  // kept for this tab, so coming back to Analytics shows the same search and filter
+  const [expandedRow, setExpandedRow] = usePageState<string | null>(`analytics:${scId}:open-row`, null, isTextOrNull(40));
+  const [searchQuery, setSearchQuery] = usePageState(`analytics:${scId}:search`, "", isText(100));
   const [highlight, setHighlight] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
 
@@ -121,7 +123,7 @@ export function PerformanceTable({
     // opened from a link for one student (e.g. the at-risk list on Overview)
     if (initialStudent) onFocus(new CustomEvent<string>(FOCUS_STUDENT_EVENT, { detail: initialStudent }));
     return () => window.removeEventListener(FOCUS_STUDENT_EVENT, onFocus);
-  }, [initialStudent]);
+  }, [initialStudent, setExpandedRow, setSearchQuery]);
 
   useEffect(() => {
     if (!highlight) return;
@@ -144,9 +146,9 @@ export function PerformanceTable({
   const hasQuizzes = (possibleTypes.quiz || 0) > 0;
 
   // filter: only students below a number of absolutes
-  const [filterBy, setFilterBy] = useState<"overall" | "assignment" | "quiz">("overall");
-  const [filterBelow, setFilterBelow] = useState("");
-  const [filterOp, setFilterOp] = useState<FilterOp>("lte");
+  const [filterBy, setFilterBy] = usePageState<"overall" | "assignment" | "quiz">(`analytics:${scId}:filter-by`, "overall", oneOf("overall", "assignment", "quiz"));
+  const [filterBelow, setFilterBelow] = usePageState(`analytics:${scId}:filter-value`, "", isText(20));
+  const [filterOp, setFilterOp] = usePageState<FilterOp>(`analytics:${scId}:filter-op`, "lte", oneOf("lt", "lte", "eq", "gte", "gt"));
   const threshold = filterBelow.trim() === "" ? null : Number(filterBelow);
   const filterActive = threshold !== null && Number.isFinite(threshold);
   const valueFor = (s: RankedPerformance) =>
